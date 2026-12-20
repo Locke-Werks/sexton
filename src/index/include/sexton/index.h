@@ -49,9 +49,19 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// name: every word is a substring of the name (".x" words match the extension).
+// regex: RE2 syntax, case-insensitive, over the name; over the full path when
+//        the pattern holds \\ or /. Filters (ext: size: modified: in:) still apply.
+// meaning: names whose words are near the query in a static embedding space.
+enum class SearchMode : uint8_t { name = 0, regex = 1, meaning = 2 };
+
 struct SearchOptions {
     size_t limit = 100;
     AccessContext* access = nullptr;
+    SearchMode mode = SearchMode::name;
+    // regex: stop scanning here and report partial. Ranking, access checks and
+    // paths for the hits take up to ~15 ms more, so 30 keeps the reply under 50.
+    uint32_t budgetMs = 30;
 };
 
 struct SearchStats {
@@ -60,6 +70,19 @@ struct SearchStats {
     bool incremental = false;  // served from the previous query's matches
     uint32_t widenings = 0;    // extra ranking passes because access checks hid candidates
     uint64_t hidden = 0;       // candidates dropped by access checks
+    bool partial = false;      // regex ran out of budget; results are what was found
+    std::string error;         // lowercase, for the user ("pattern doesn't parse: ...")
+    uint32_t nearWords = 0;    // meaning: vocabulary words used
+};
+
+struct SemanticStatus {
+    bool modelLoaded = false;
+    bool ready = false;          // vocabulary built
+    uint64_t words = 0;          // distinct name words kept
+    uint64_t droppedWords = 0;   // distinct words the model has no pieces for, or noise
+    uint64_t postings = 0;       // (word, entry) pairs
+    uint64_t bytes = 0;          // vocabulary + postings + model
+    double buildMs = 0;
 };
 
 class Index {
@@ -88,6 +111,13 @@ public:
     std::optional<uint64_t> folderSize(std::wstring_view path, AccessContext* access = nullptr);
     std::vector<Result> justLanded(size_t n, AccessContext* access = nullptr);
     std::vector<VolumeStatus> status() const;
+
+    // Meaning search. loadModel reads a file made by model/convert_model2vec.py;
+    // buildVocabulary (seconds at 12M names) indexes the words of every name
+    // and swaps the result in. Searches keep working on the old one meanwhile.
+    bool loadModel(const std::wstring& file, std::wstring* error = nullptr);
+    bool buildVocabulary();
+    SemanticStatus semanticStatus() const;
     uint64_t entryCount() const;
 
     // Synthetic volumes for tests. SDDL strings become the SD for secId.

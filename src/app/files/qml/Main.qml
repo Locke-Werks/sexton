@@ -545,6 +545,8 @@ AppWindow {
     Shortcut { sequence: "Alt+Up"; onActivated: win.nav.goUp() }
     Shortcut { sequences: ["Ctrl+L", "Alt+D", "F4"]; onActivated: address.edit() }
     Shortcut { sequences: ["Ctrl+F", "Ctrl+E", "F3"]; onActivated: searchField.forceActiveFocus() }
+    Shortcut { sequence: "Alt+R"; onActivated: { searchField.toggleMode("regex"); searchField.forceActiveFocus() } }
+    Shortcut { sequence: "Alt+M"; onActivated: { searchField.toggleMode("meaning"); searchField.forceActiveFocus() } }
     Shortcut { sequence: "F5"; onActivated: win.tab?.refresh() }
     Shortcut { sequence: "F2"; enabled: !win.textFocused; onActivated: win.tab?.startRename() }
     Shortcut { sequence: "Del"; enabled: !win.textFocused; onActivated: win.deleteSelection() }
@@ -729,10 +731,19 @@ AppWindow {
                     SearchField {
                         id: searchField
                         objectName: "searchField"
-                        Layout.preferredWidth: 260
+                        Layout.preferredWidth: 340
                         enabled: win.tab ? win.tab.writable : false
-                        placeholderText: win.nav.title.length > 0 ? qsTr("search %1").arg(win.nav.title) : qsTr("search")
-                        onSearch: query => win.tab?.runSearch(query)
+                        // One mode per window, kept across its tabs.
+                        modes: ["name", "regex", "meaning"]
+                        placeholderText: {
+                            const where = win.nav.title.length > 0 ? qsTr("search %1").arg(win.nav.title) : qsTr("search")
+                            return mode === "regex" ? qsTr("%1 by regex").arg(where)
+                                 : mode === "meaning" ? qsTr("%1 by meaning").arg(where) : where
+                        }
+                        error: win.tab && win.tab.searching ? win.tab.search.error : ""
+                        note: win.tab && win.tab.searching && win.tab.search.partial
+                              ? qsTr("partial: the time ran out, showing what was found") : ""
+                        onSearch: query => win.tab?.runSearch(query, mode)
                     }
 
                     ToolButton {

@@ -292,6 +292,108 @@ int main() {
         DeleteFileW(file.c_str());
     }
 
+    // ---- regex mode
+    {
+        SearchOptions ro;
+        ro.mode = SearchMode::regex;
+        SearchStats st;
+        auto rx = ix.search(L"^main\\.(cpp|h)$", ro, &st);
+        CHECK(st.error.empty() && rx.size() == 1 && rx[0].path == L"T:\\proj\\src\\main.cpp");  // build copy was removed above
+        rx = ix.search(L"REPORT\\.PDF$", ro, &st);
+        CHECK(rx.size() == 1);  // case-insensitive
+        rx = ix.search(L"^[a-z]+\\.txt$ size:>1kb", ro, &st);
+        CHECK(rx.size() == 1 && rx[0].path == L"T:\\docs\\prepare.txt");
+        rx = ix.search(L"main ext:js", ro, &st);
+        CHECK(rx.size() == 1 && rx[0].path.ends_with(L"mainline.js"));
+        rx = ix.search(L"Quarterly Report", ro, &st);  // spaces belong to the pattern
+        CHECK(rx.size() == 1);
+        // path mode: a / or \ in the pattern matches the full path
+        rx = ix.search(L"proj/src/m.*\\.cpp$", ro, &st);
+        CHECK(st.error.empty() && rx.size() == 1 && rx[0].path == L"T:\\proj\\src\\main.cpp");
+        rx = ix.search(L"\\\\node_modules\\\\main", ro, &st);
+        CHECK(rx.size() == 1 && rx[0].path == L"T:\\proj\\node_modules\\mainline.js");
+        rx = ix.search(L"main in:T:\\proj\\src", ro, &st);
+        CHECK(rx.size() == 1);
+        // a bad pattern is an error, never a crash
+        rx = ix.search(L"(unclosed", ro, &st);
+        CHECK(rx.empty() && st.error.rfind("pattern doesn't parse: ", 0) == 0);
+        std::printf("regex error text: %s\n", st.error.c_str());
+        rx = ix.search(L"a{1000}{1000}", ro, &st);
+        CHECK(rx.empty() && !st.error.empty());
+        // the budget: zero-ish time still returns cleanly, flagged partial
+        Index big;
+        big.addSyntheticVolume(L'B');
+        big.addSyntheticSd(L'B', 0, L"O:BAG:BAD:(A;;FA;;;WD)");
+        for (uint32_t k = 0; k < 400000; ++k)
+            big.addSyntheticEntry(L'B', 100 + k, 5, (L"file" + std::to_wstring(k) + L".bin").c_str(), 1, nowFt(), F, 0);
+        big.finishSynthetic(L'B');
+        SearchOptions tight = ro;
+        tight.budgetMs = 1;
+        SearchStats bs;
+        auto br = big.search(L"(a|b|c|d|e|f|g|h|i|j)*[0-9]{3}x?y?z?\\.bin$", tight, &bs);
+        std::printf("budget 1 ms: partial=%d results=%zu scanned=%llu\n", int(bs.partial), br.size(), bs.scanned);
+        CHECK(bs.error.empty());
+    }
+
+    // ---- meaning mode (needs the shipped model)
+    {
+        Index mx;
+        SearchOptions mo;
+        mo.mode = SearchMode::meaning;
+        SearchStats st;
+        CHECK(mx.search(L"invoice", mo, &st).empty() && !st.error.empty());  // no model: an error, not a crash
+        std::wstring err;
+        bool model = mx.loadModel(SEXTON_TEST_MODEL, &err);
+        if (!model) std::printf("model: %ls\n", err.c_str());
+        CHECK(model);
+        mx.addSyntheticVolume(L'M');
+        mx.addSyntheticSd(L'M', 0, L"O:BAG:BAD:(A;;FA;;;WD)");
+        int64_t t0 = ft(2026, 3, 1);
+        uint32_t r = 100;
+        auto e = [&](const wchar_t* n) { mx.addSyntheticEntry(L'M', r++, 5, n, 1000, t0, F, 0); };
+        e(L"receipt_2026.pdf");
+        e(L"bill-march.pdf");
+        e(L"IMG_4512.jpg");
+        e(L"IMG_4513.JPG");
+        e(L"DSC00042.png");
+        e(L"W2 2025.pdf");
+        e(L"1099-INT.pdf");
+        e(L"main.cpp");
+        e(L"CMakeLists.txt");
+        e(L"node_modules_readme.md");
+        e(L"kernel32.dll");
+        e(L"setup.exe");
+        e(L"guitarSolo.mp3");
+        mx.finishSynthetic(L'M');
+        CHECK(mx.search(L"invoice", mo, &st).empty() && !st.error.empty());  // not built yet
+        CHECK(mx.buildVocabulary());
+        auto ss = mx.semanticStatus();
+        std::printf("vocab: %llu words, %llu dropped, %llu postings, %llu bytes\n", ss.words, ss.droppedWords,
+                    ss.postings, ss.bytes);
+        auto top = [&](const wchar_t* q, size_t n) {
+            auto rs = mx.search(q, mo, &st);
+            std::printf("meaning \"%ls\" (%u near words):", q, st.nearWords);
+            for (auto& x : rs) std::printf(" %ls", x.path.c_str() + 3);
+            std::printf("\n");
+            if (rs.size() > n) rs.resize(n);
+            return rs;
+        };
+        auto in = [](const std::vector<Result>& rs, const wchar_t* name) {
+            for (auto& x : rs)
+                if (x.path.ends_with(name)) return true;
+            return false;
+        };
+        auto inv = top(L"invoice", 3);
+        CHECK(in(inv, L"receipt_2026.pdf") && in(inv, L"bill-march.pdf"));
+        auto ph = top(L"photo", 3);
+        CHECK(in(ph, L"IMG_4512.jpg") && in(ph, L"IMG_4513.JPG") && in(ph, L"DSC00042.png"));
+        auto tax = top(L"tax documents", 3);
+        CHECK(in(tax, L"W2 2025.pdf") && in(tax, L"1099-INT.pdf"));
+        auto mus = top(L"music", 1);
+        CHECK(in(mus, L"guitarSolo.mp3"));
+        CHECK(top(L"photo ext:png", 5).size() == 1);  // filters still apply
+    }
+
     std::printf("%d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;
 }

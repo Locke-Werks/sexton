@@ -28,7 +28,11 @@ B.AbstractButton {
         FocusRing { shown: control.visualFocus }
     }
 
-    contentItem: Row {
+    // The control sizes its contentItem itself, which overrides anchors set
+    // on it, so the row is centred inside a plain item instead.
+    padding: 0
+    contentItem: Item {
+    Row {
         id: row
         spacing: Metrics.unit * 0.75
         anchors.centerIn: parent
@@ -43,5 +47,6 @@ B.AbstractButton {
             visible: control.showText
             anchors.verticalCenter: parent.verticalCenter
         }
+    }
     }
 }

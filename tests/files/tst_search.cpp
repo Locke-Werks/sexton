@@ -53,6 +53,9 @@ private Q_SLOTS:
     void likePattern();
     void buildSql();
     void indexed();
+    void perWordAndExtension();
+    void regexMode();
+    void meaningWithoutService();
 
 private:
     QTemporaryDir tmp_;
@@ -221,6 +224,63 @@ void TestSearch::indexed()
         QVERIFY2(path.endsWith(QStringLiteral(".lnk")), qPrintable(path));
         QVERIFY2(fromWalk.contains(path), qPrintable(path));
     }
+}
+
+void TestSearch::perWordAndExtension()
+{
+    const QString n = QStringLiteral("Quarterly Report.pdf");
+    QVERIFY(NameMatches(n, QStringLiteral("report pdf")));
+    QVERIFY(NameMatches(n, QStringLiteral("PDF quarterly")));
+    QVERIFY(NameMatches(n, QStringLiteral(".pdf")));
+    QVERIFY(NameMatches(n, QStringLiteral(".pd report")));
+    QVERIFY(!NameMatches(n, QStringLiteral(".txt")));
+    QVERIFY(!NameMatches(QStringLiteral("old.pdf.bak"), QStringLiteral(".pdf")));
+    QVERIFY(NameMatches(QStringLiteral("spec.md"), QStringLiteral("spec.md")));
+    QVERIFY(!NameMatches(n, QStringLiteral("report zzz")));
+}
+
+void TestSearch::regexMode()
+{
+    RegexMatcher bad(QStringLiteral("(unclosed"));
+    QVERIFY(bad.error.startsWith(QStringLiteral("pattern doesn't parse: ")));
+    QCOMPARE(bad.error, bad.error.toLower());
+    RegexMatcher name(QStringLiteral("^deep_match\\.log$"));
+    QVERIFY(name.error.isEmpty() && !name.pathMode);
+    QVERIFY(name.matches(QStringLiteral("C:\\x"), QStringLiteral("deep_MATCH.log")));
+    RegexMatcher path(QStringLiteral("b/c/.*\\.log$"));
+    QVERIFY(path.pathMode);
+    QVERIFY(path.matches(QStringLiteral("C:\\a\\b\\c"), QStringLiteral("deep_MATCH.log")));
+    QVERIFY(!path.matches(QStringLiteral("C:\\a\\b"), QStringLiteral("other.log")));
+
+    FolderSearch s;
+    s.setRoot(root_);
+    s.setMode(QStringLiteral("regex"));
+    s.setQuery(QStringLiteral("^(match|deep).*\\.(txt|log)$"));
+    QSignalSpy finished(&s, &FolderSearch::finished);
+    s.start();
+    QVERIFY(finished.wait(30000));
+    QCOMPARE(s.count(), 2);  // match_top.txt, deep_MATCH.log; not match_dir, not hidden
+    QVERIFY(s.error().isEmpty());
+
+    s.setQuery(QStringLiteral("([a-z"));
+    s.start();
+    QVERIFY(finished.wait(30000));
+    QCOMPARE(s.count(), 0);
+    QVERIFY(s.error().startsWith(QStringLiteral("pattern doesn't parse: ")));
+}
+
+void TestSearch::meaningWithoutService()
+{
+    FolderSearch s;
+    s.setRoot(root_);
+    s.setMode(QStringLiteral("meaning"));
+    QCOMPARE(s.mode(), QStringLiteral("meaning"));
+    s.setQuery(QStringLiteral("logs"));
+    QSignalSpy finished(&s, &FolderSearch::finished);
+    s.start();
+    QVERIFY(finished.wait(30000));
+    QCOMPARE(s.count(), 0);
+    QVERIFY(s.error().contains(QStringLiteral("index service")));
 }
 
 QTEST_GUILESS_MAIN(TestSearch)

@@ -23,6 +23,15 @@ struct ClientResult {
     bool strong = false;
 };
 
+struct SearchReply {
+    std::vector<ClientResult> results;
+    bool partial = false;   // regex: the time budget ran out; these are the hits so far
+    std::wstring error;     // lowercase, shown under the search box; empty when fine
+};
+
+// Same values as sexton::index::SearchMode.
+enum class ClientMode : uint8_t { name = 0, regex = 1, meaning = 2 };
+
 class IndexClient {
 public:
     IndexClient() = default;
@@ -37,6 +46,8 @@ public:
     bool connected() const { return pipe_ != nullptr; }
 
     std::optional<std::vector<ClientResult>> search(std::wstring_view query, uint32_t limit = 100);
+    // Any mode. nullopt only when the call itself failed (no service, old service).
+    std::optional<SearchReply> search(std::wstring_view query, ClientMode mode, uint32_t limit = 100);
     bool recordOpen(std::wstring_view path);
     std::optional<uint64_t> folderSize(std::wstring_view path);
     std::optional<std::vector<ClientResult>> justLanded(uint32_t n = 50);

@@ -305,7 +305,7 @@ private Q_SLOTS:
         QObject* t = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT(listed(tab(win.get()), 3), 10000);
         t = tab(win.get());
-        call(t, "runSearch", {u"notes"_s});
+        call(t, "runSearch", {u"notes"_s, u"name"_s});
         QObject* search = child(t, "search");
         QVERIFY(t->property("searching").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(!search->property("running").toBool(), 30000);
@@ -367,6 +367,51 @@ private Q_SLOTS:
         // Nothing pending and no field focused: now Backspace is back.
         QTest::keyClick(window, Qt::Key_Backspace);
         QTRY_VERIFY_WITH_TIMEOUT(sexton_test::SamePath(here(t), root_), 5000);
+    }
+
+    // The mode switch: alt+r and alt+m toggle, the placeholder says which,
+    // the search runs in that mode, and a bad pattern shows under the box.
+    void searchModes()
+    {
+        std::unique_ptr<QObject> win = load({{u"path"_s, root_}});
+        QVERIFY(win);
+        auto* window = qobject_cast<QQuickWindow*>(win.get());
+        QObject* t = tab(win.get());
+        QTRY_VERIFY_WITH_TIMEOUT(listed(t, 3), 10000);
+        QObject* field = win->findChild<QObject*>(u"searchField"_s);
+        QVERIFY(field);
+        QCOMPARE(field->property("mode").toString(), u"name"_s);
+        window->requestActivate();
+        QVERIFY(QMetaObject::invokeMethod(field, "forceActiveFocus"));
+        QTest::keyClick(window, Qt::Key_R, Qt::AltModifier);
+        QCOMPARE(field->property("mode").toString(), u"regex"_s);
+        QVERIFY(field->property("placeholderText").toString().endsWith(u"by regex"_s));
+        for (char c : std::string_view("^notes\\.txt$")) {
+            QTest::keyClick(window, c);
+        }
+        QObject* search = child(t, "search");
+        QTRY_VERIFY_WITH_TIMEOUT(t->property("searching").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!search->property("running").toBool(), 30000);
+        QCOMPARE(search->property("mode").toString(), u"regex"_s);
+        QCOMPARE(search->property("count").toInt(), 1);  // notes.txt, not "deep notes.md"
+        // alt+m: meaning, re-run at once; the walk cannot do it and says so.
+        QTest::keyClick(window, Qt::Key_M, Qt::AltModifier);
+        QCOMPARE(field->property("mode").toString(), u"meaning"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(search->property("mode").toString() == u"meaning"_s, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!search->property("running").toBool(), 30000);
+        QObject* errorText = win->findChild<QObject*>(u"searchError"_s);
+        QVERIFY(errorText);
+        QTRY_VERIFY_WITH_TIMEOUT(errorText->property("text").toString().contains(u"index service"_s), 5000);
+        // Back to regex, then a pattern that does not parse.
+        QTest::keyClick(window, Qt::Key_R, Qt::AltModifier);
+        field->setProperty("text", u"(unclosed"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(errorText->property("text").toString().startsWith(u"pattern doesn't parse: "_s), 5000);
+        QVERIFY(errorText->property("visible").toBool());
+        shoot(win.get(), "search-regex-error");
+        // alt+r again toggles back to name; the mode belongs to the window.
+        QTest::keyClick(window, Qt::Key_R, Qt::AltModifier);
+        QCOMPARE(field->property("mode").toString(), u"name"_s);
+        field->setProperty("text", QString());
     }
 
     // Into a zip as a folder, its Extract all strip, and extracting it with

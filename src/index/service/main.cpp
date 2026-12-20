@@ -261,6 +261,34 @@ int runService() {
     loadVolumes(index, dir);
     std::vector<std::thread> followers;
     for (auto& s : index.status()) followers.emplace_back([&index, l = s.letter] { index.follow(l); });
+    // Meaning search: the model ships beside the exe. Built off the main path;
+    // rebuilt when the entry count moved or every six hours, so new and
+    // renamed files join the vocabulary without a restart.
+    std::thread semantic([&index] {
+        wchar_t exe[MAX_PATH];
+        DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring model(exe, n);
+        model = model.substr(0, model.rfind(L'\\') + 1) + L"sexton-names.sxm";
+        std::wstring err;
+        if (!index.loadModel(model, &err)) {
+            log(L"meaning search off: " + err);
+            return;
+        }
+        uint64_t builtAt = 0;
+        auto lastBuild = std::chrono::steady_clock::now();
+        do {
+            uint64_t now = index.entryCount();
+            bool stale = builtAt == 0 || (now > builtAt ? now - builtAt : builtAt - now) * 100 > builtAt ||
+                         std::chrono::steady_clock::now() - lastBuild > std::chrono::hours(6);
+            if (!stale) continue;
+            index.buildVocabulary();
+            builtAt = now;
+            lastBuild = std::chrono::steady_clock::now();
+            auto st = index.semanticStatus();
+            log(L"meaning vocabulary: " + std::to_wstring(st.words) + L" words, " + std::to_wstring(st.postings) +
+                L" postings, " + std::to_wstring(st.bytes >> 20) + L" MB, " + std::to_wstring(int(st.buildMs)) + L" ms");
+        } while (WaitForSingleObject(gStop, 30 * 60 * 1000) == WAIT_TIMEOUT);
+    });
     // Snapshot writes are batched: at most one every 30 s, only when something changed.
     while (WaitForSingleObject(gStop, 30000) == WAIT_TIMEOUT) {
         if (!index.takeDirty()) continue;
@@ -269,6 +297,7 @@ int runService() {
     tracer.stop();
     index.stop();
     for (auto& t : followers) t.join();
+    semantic.join();
     pipeThread.join();
     for (auto& s : index.status()) index.saveSnapshot(s.letter, snapPath(dir, s.letter));
     while (gActive > 0) Sleep(10);

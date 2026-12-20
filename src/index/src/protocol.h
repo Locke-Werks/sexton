@@ -17,13 +17,14 @@ namespace sexton::index::proto {
 inline constexpr uint32_t kMaxPayload = 64 * 1024;          // request cap (M6)
 inline constexpr uint32_t kMaxReply = 4 * 1024 * 1024;
 
-enum Op : uint32_t { opSearch = 1, opRecordOpen = 2, opFolderSize = 3, opJustLanded = 4, opStatus = 5 };
+enum Op : uint32_t { opSearch = 1, opRecordOpen = 2, opFolderSize = 3, opJustLanded = 4, opStatus = 5, opSearchEx = 6 };
 enum Status : uint32_t { stOk = 0, stNotFound = 1, stBadRequest = 2 };
 
 // search:      u32 limit, u16 n, wchar[n] query            -> results
 // recordOpen:  u16 n, wchar[n] path                        -> empty (always ok)
 // folderSize:  u16 n, wchar[n] path                        -> u64 size | stNotFound
 // justLanded:  u32 n                                       -> results
+// searchEx:    u32 limit, u8 mode, u16 n, wchar[n] query   -> u8 partial, u16 n, wchar[n] error, results
 // status:      empty                                       -> u16 n, wchar[n] text
 // results:     u32 count, then per result
 //              u64 size, i64 modified, u32 attrs, u8 strong, u16 n, wchar[n] path

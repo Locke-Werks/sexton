@@ -52,7 +52,9 @@ bool Probe(const QString& path, const SearchQuery& query, std::vector<SearchHit>
     }
     const QString folder = Parent(path);
     FolderItem item = ItemFromFindData(fd, folder);
-    if (!SextonIndexProvider::WordsMatch(item.name, query.text)) {
+    // Regex and meaning hits were matched by the service; re-matching here
+    // would need its engine. Existence and hidden still are checked.
+    if (query.mode == SearchMode::Name && !SextonIndexProvider::WordsMatch(item.name, query.text)) {
         return false;
     }
     out.push_back({std::move(item), folder});
@@ -111,12 +113,16 @@ QString SextonIndexProvider::IndexText(const QString& text)
 
 long SextonIndexProvider::run(const SearchQuery& query, const sexton::CancelToken& cancel, const HitSink& sink)
 {
-    const QString words = IndexText(query.text);
+    const bool byName = query.mode == SearchMode::Name;
+    const QString words = byName ? IndexText(query.text) : query.text.trimmed();
+    // Windows Search only does LIKE on names; a regex or meaning query without
+    // the service walks (regex) or explains itself (meaning).
+    auto fallback = [&] { return byName ? fallback_.run(query, cancel, sink) : walk_.run(query, cancel, sink); };
     // The files tests pin the walk: they assert on walk progress and on
     // files made a moment earlier, which the journal may not have shown yet.
     static const bool pinned = qEnvironmentVariableIsSet("SEXTON_SEARCH_NO_SERVICE");
     if (pinned || !query.recursive || words.isEmpty()) {
-        return fallback_.run(query, cancel, sink);
+        return fallback();
     }
     const QString root = Key(query.root);
     const QString prefix = root + u'\\';
@@ -126,6 +132,9 @@ long SextonIndexProvider::run(const SearchQuery& query, const sexton::CancelToke
     std::vector<SearchHit> batch;
 
     // The share is not NTFS-local to this machine: the agent's index covers it.
+    if (root.startsWith(u"s:") && !byName) {
+        return walk_.run(query, cancel, sink);  // the agent's mirror only matches names
+    }
     if (root.startsWith(u"s:")) {
         ShareSearch share;
         {
@@ -152,15 +161,24 @@ long SextonIndexProvider::run(const SearchQuery& query, const sexton::CancelToke
 
     index::IndexClient client;
     if (!client.connect(500)) {
-        return fallback_.run(query, cancel, sink);
+        return fallback();
     }
+    const index::ClientMode mode = query.mode == SearchMode::Regex     ? index::ClientMode::regex
+                                   : query.mode == SearchMode::Meaning ? index::ClientMode::meaning
+                                                                       : index::ClientMode::name;
     // Scoped in the service: filtering a global top-N here left a subfolder
     // search with nothing whenever its hits ranked below the rest of the disk.
-    auto rows = client.search(ScopedText(query.root, words).toStdWString(), kLimit);
-    if (!rows) {
-        return fallback_.run(query, cancel, sink);
+    auto reply = client.search(ScopedText(query.root, words).toStdWString(), mode, kLimit);
+    if (!reply) {
+        return fallback();  // also an older service without opSearchEx
     }
-    for (const index::ClientResult& r : *rows) {
+    if (!reply->error.empty()) {
+        progress.error = QString::fromStdWString(reply->error);
+        sink({}, progress);
+        return S_OK;
+    }
+    progress.partial = reply->partial;
+    for (const index::ClientResult& r : reply->results) {
         if (cancel.cancelled()) {
             return E_ABORT;
         }

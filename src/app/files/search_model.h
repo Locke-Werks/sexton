@@ -6,6 +6,7 @@
 #include "app/worker.h"
 
 #include <QAbstractListModel>
+#include <QRegularExpression>
 #include <QString>
 #include <QtQml/qqmlregistration.h>
 
@@ -15,6 +16,8 @@
 
 namespace sexton::files {
 
+enum class SearchMode { Name, Regex, Meaning };
+
 struct SearchHit {
     FolderItem item;
     QString folder;  // the directory holding it
@@ -22,15 +25,18 @@ struct SearchHit {
 
 struct SearchQuery {
     QString root;         // a folder on disk
-    QString text;         // substring of the name, or a pattern with * and ?
+    QString text;         // words of the name, a pattern with * and ?, or a regex (mode)
     bool includeHidden = false;
     bool recursive = true;
+    SearchMode mode = SearchMode::Name;
 };
 
 struct SearchProgress {
     int folders = 0;
     QString current;
     bool indexed = false;  // the system index answered, not the walk
+    bool partial = false;  // regex over the index ran out of time: hits so far
+    QString error;         // lowercase, shown under the search box
 };
 
 // The seam for ways to search. NameSearchProvider walks the tree;
@@ -52,7 +58,20 @@ public:
     long run(const SearchQuery& query, const sexton::CancelToken& cancel, const HitSink& sink) override;
 };
 
+// Every space-separated word is in the name, case-insensitively; a word
+// starting with "." matches the start of the extension. A text holding * or
+// ? is one wildcard pattern over the whole name instead.
 [[nodiscard]] bool NameMatches(const QString& name, const QString& text);
+
+// A regex for the walk (the index has its own engine). Path mode when the
+// pattern holds / or an escaped backslash: it then sees the full path.
+struct RegexMatcher {
+    QRegularExpression re;
+    bool pathMode = false;
+    QString error;  // "pattern doesn't parse: ..." when invalid
+    explicit RegexMatcher(const QString& pattern);
+    [[nodiscard]] bool matches(const QString& folder, const QString& name) const;
+};
 
 // Search within a folder tree by name, as a model of the hits found so far.
 class FolderSearch : public QAbstractListModel {
@@ -68,6 +87,10 @@ class FolderSearch : public QAbstractListModel {
     Q_PROPERTY(QString currentFolder READ currentFolder NOTIFY progressChanged FINAL)
     // The running or last search was answered by the system index.
     Q_PROPERTY(bool indexed READ indexed NOTIFY progressChanged FINAL)
+    // "name", "regex" or "meaning".
+    Q_PROPERTY(QString mode READ mode WRITE setMode NOTIFY modeChanged FINAL)
+    Q_PROPERTY(QString error READ error NOTIFY progressChanged FINAL)
+    Q_PROPERTY(bool partial READ partial NOTIFY progressChanged FINAL)
 
 public:
     enum Role {
@@ -101,6 +124,10 @@ public:
     [[nodiscard]] int foldersSearched() const { return progress_.folders; }
     [[nodiscard]] QString currentFolder() const { return progress_.current; }
     [[nodiscard]] bool indexed() const { return progress_.indexed; }
+    [[nodiscard]] QString mode() const;
+    void setMode(const QString& mode);
+    [[nodiscard]] QString error() const { return progress_.error; }
+    [[nodiscard]] bool partial() const { return progress_.partial; }
 
     // Clears the hits and searches root for query; a search in flight is
     // cancelled first.
@@ -117,6 +144,7 @@ public:
 Q_SIGNALS:
     void rootChanged();
     void queryChanged();
+    void modeChanged();
     void includeHiddenChanged();
     void runningChanged();
     void countChanged();
@@ -128,6 +156,7 @@ private:
 
     QString root_;
     QString query_;
+    SearchMode mode_ = SearchMode::Name;
     bool include_hidden_ = false;
     bool running_ = false;
     SearchProgress progress_;

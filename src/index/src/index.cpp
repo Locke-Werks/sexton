@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "internal.h"
 #include "query.h"
+#include "semantic.h"
+
+#include <re2/filtered_re2.h>
+#include <re2/re2.h>
 
 #include <winioctl.h>
 #include <aclapi.h>
 #include <sddl.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <memory_resource>
 #include <deque>
 
 namespace sexton::index {
@@ -59,6 +68,8 @@ bool isSep(char c) {
 }
 
 }  // namespace
+
+struct SemVocab;
 
 struct Index::Impl {
     mutable std::mutex volMu;  // guards the vector, not the volumes
@@ -122,6 +133,14 @@ struct Index::Impl {
 
     bool processJournal(Volume& v, bool wait, int64_t stopAt, std::wstring* error);
     bool rescan(Volume& v, std::wstring* error);
+
+    // Meaning search: the model, the current vocabulary (swapped whole by a
+    // rebuild), and per-volume score scratch reused across queries.
+    Model2Vec model;
+    mutable std::mutex semMu;
+    std::shared_ptr<const SemVocab> sem;
+    std::mutex buildMu;
+    std::unordered_map<const Volume*, std::vector<uint16_t>> semScratch;  // under cacheMu
 };
 
 // ------------------------------------------------------------------ lifecycle
@@ -550,11 +569,18 @@ static bool canSee(AccessContext* ctx, const Volume& v, uint32_t i) {
     return accessAllowed(ctx, v, p == kNone ? i : p, FILE_LIST_DIRECTORY);
 }
 
+static std::vector<Result> searchRegex(Index::Impl& im, std::wstring_view query, const SearchOptions& opts,
+                                       SearchStats* stats);
+static std::vector<Result> searchMeaning(Index::Impl& im, const ParsedQuery& pq, const SearchOptions& opts,
+                                         SearchStats* stats);
+
 std::vector<Result> Index::search(std::wstring_view query, const SearchOptions& opts, SearchStats* stats) {
     FILETIME nowFt;
     GetSystemTimeAsFileTime(&nowFt);
+    if (opts.mode == SearchMode::regex) return searchRegex(*impl_, query, opts, stats);
     ParsedQuery pq = parseQuery(query, int64_t((uint64_t(nowFt.dwHighDateTime) << 32) | nowFt.dwLowDateTime));
     if (pq.empty()) return {};
+    if (opts.mode == SearchMode::meaning) return searchMeaning(*impl_, pq, opts, stats);
     const size_t limit = std::clamp<size_t>(opts.limit, 1, 1000);
 
     std::vector<std::pair<Volume*, uint32_t>> inDirs;
@@ -727,6 +753,647 @@ std::vector<Result> Index::search(std::wstring_view query, const SearchOptions& 
         stats->hidden = hidden;
     }
     return results;
+}
+
+// ------------------------------------------------------------------ regex and meaning
+
+struct SemVocab {
+    std::vector<uint32_t> tokOff{0};  // word w's tokens are toks[tokOff[w], tokOff[w + 1])
+    std::vector<uint16_t> toks;
+    std::vector<float> invNorm;       // 1 / |sum of w's token vectors|
+    struct ExtKind {
+        uint32_t word;
+        std::string_view ext;
+        const std::vector<std::string_view>* kinds;
+    };
+    std::vector<ExtKind> extKinds;    // extension words that carry kind words
+    struct Vol {
+        const Volume* v;
+        uint64_t epoch;
+        std::vector<uint32_t> off;    // postings of word w: bytes post[off[w], off[w + 1])
+        std::vector<uint8_t> post;    // ascending entry indices as varint deltas: 35M postings
+                                      // at full index are ~60 MB this way, 140 MB as u32
+        template <class F>
+        void each(uint32_t w, F&& fn) const {
+            if (w + 1 >= off.size()) return;
+            uint32_t prev = 0;
+            for (uint32_t p = off[w], e = off[w + 1]; p < e;) {
+                uint32_t v = 0;
+                for (int sh = 0;; sh += 7) {
+                    uint8_t b = post[p++];
+                    v |= uint32_t(b & 0x7F) << sh;
+                    if (!(b & 0x80) || p >= e) break;
+                }
+                prev += v;
+                fn(prev);
+            }
+        }
+
+    };
+    std::vector<Vol> vols;
+    SemanticStatus st;
+    uint32_t words() const { return uint32_t(invNorm.size()); }
+};
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+std::string lowerAscii(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = char(c + 32);
+    return s;
+}
+
+// The top `limit` visible candidates by key; strong never applies outside name mode.
+std::vector<Result> finishRanked(const std::vector<Volume*>& vols, std::vector<Cand>& all, size_t limit,
+                                 AccessContext* access, SearchStats* stats) {
+    // Only the head is ever read unless access checks hide most of it; a full
+    // sort of the 500k candidates a broad meaning query makes costs ~30 ms.
+    size_t head = std::min(all.size(), std::max<size_t>(limit * 4, 256));
+    std::partial_sort(all.begin(), all.begin() + head, all.end(), std::greater<Cand>{});
+    std::vector<Result> out;
+    uint64_t hidden = 0;
+    for (size_t k = 0; k < all.size(); ++k) {
+        if (k == head) std::sort(all.begin() + head, all.end(), std::greater<Cand>{});
+        auto& cd = all[k];
+        const Volume& v = *vols[cd.id >> 32];
+        uint32_t i = uint32_t(cd.id);
+        if (!canSee(access, v, i)) {
+            ++hidden;
+            continue;
+        }
+        out.push_back(makeResult(v, i, false));
+        if (out.size() == limit) break;
+    }
+    if (stats) stats->hidden = hidden;
+    return out;
+}
+
+bool passesFilters(const ParsedQuery& pq, const VolumeData& d, uint32_t i,
+                   const std::vector<std::pair<Volume*, uint32_t>>& inDirs, const Volume& v) {
+    uint8_t f = d.flags[i];
+    if (!(f & fUsed) || i == d.root) return false;
+    if (pq.hasSize && (d.size[i] < pq.sizeMin || d.size[i] > pq.sizeMax)) return false;
+    if (pq.hasModified && (d.mtime[i] < pq.mtMin || d.mtime[i] > pq.mtMax)) return false;
+    if (!pq.exts.empty()) {
+        if (f & fDir) return false;
+        std::string_view name(d.pool.data() + d.foldOff[i], d.foldLen[i]);
+        size_t dot = name.rfind('.');
+        if (dot == std::string_view::npos) return false;
+        std::string_view ext = name.substr(dot + 1);
+        if (std::none_of(pq.exts.begin(), pq.exts.end(), [&](auto& e) { return ext == e; })) return false;
+    }
+    if (!inDirs.empty()) {
+        for (auto& [iv, idir] : inDirs)
+            if (iv == &v && Index::Impl::underDir(d, d.parent[i], idir)) return true;
+        return false;
+    }
+    return true;
+}
+
+uint64_t tiebreakBits(const VolumeData& d, uint32_t i, uint32_t now) {
+    uint64_t key = 0;
+    if (!(d.flags[i] & fSink)) key |= 1ull << 63;
+    if (d.flags[i] & fFrec) {
+        auto it = d.frecency.find(i);
+        if (it != d.frecency.end()) key |= uint64_t(frecencyScore(it->second, now) >> 1) << 30;
+    }
+    key |= uint64_t(d.mtime[i]) >> 2;  // 30 bits: about 136 years at 4 s
+    return key;
+}
+
+// "C:\dir\sub" for a directory, built once per directory per task.
+const std::string& dirPathUtf8(const Volume& v, uint32_t dir, std::unordered_map<uint32_t, std::string>& memo) {
+    auto it = memo.find(dir);
+    if (it != memo.end()) return it->second;
+    const VolumeData& d = v.d;
+    std::vector<uint32_t> chain;
+    uint32_t cur = dir;
+    for (int k = 0; cur != kNone && cur != d.root && k < kMaxDepth; ++k) {
+        auto m = memo.find(cur);
+        if (m != memo.end()) break;
+        chain.push_back(cur);
+        cur = d.parent[cur];
+    }
+    std::string base;
+    if (cur == kNone || cur == d.root) {
+        base.push_back(char(v.letter));
+        base.push_back(':');
+    } else {
+        base = memo[cur];
+    }
+    for (size_t k = chain.size(); k-- > 0;) {
+        uint32_t c = chain[k];
+        base.push_back('\\');
+        base.append(d.pool.data() + d.nameOff[c], d.nameLen[c]);
+        if (memo.size() > 8192) memo.clear();  // bounded: one task walks one region of the MFT
+        memo[c] = base;
+    }
+    if (chain.empty() && memo.find(dir) == memo.end()) memo[dir] = base;
+    return memo[dir];
+}
+
+}  // namespace
+
+static std::vector<Result> searchRegex(Index::Impl& im, std::wstring_view query, const SearchOptions& opts,
+                                       SearchStats* stats) {
+    const auto deadline = Clock::now() + std::chrono::milliseconds(opts.budgetMs ? opts.budgetMs : 30);
+    // Filters are the known key: tokens; everything else, spaces kept, is the pattern.
+    std::wstring filters, pattern;
+    {
+        size_t i = 0;
+        while (i < query.size()) {
+            size_t j = i;
+            bool quoted = false;
+            std::wstring_view tok;
+            if (query[i] == L'"') {
+                // "in:C:\Program Files" arrives quoted; only a filter may be.
+                size_t close = query.find(L'"', i + 1);
+                if (close != std::wstring_view::npos) {
+                    std::wstring_view inner = query.substr(i + 1, close - i - 1);
+                    std::string k = inner.find(L':') == std::wstring_view::npos ? std::string{} : foldQuery(inner.substr(0, inner.find(L':')));
+                    if (k == "ext" || k == "size" || k == "modified" || k == "dm" || k == "in") {
+                        quoted = true;
+                        j = close + 1;
+                        tok = query.substr(i, j - i);
+                    }
+                }
+            }
+            if (!quoted) {
+                while (j < query.size() && query[j] != L' ') ++j;
+                tok = query.substr(i, j - i);
+            }
+            std::wstring_view keyed = quoted ? tok.substr(1) : tok;
+            std::string key = keyed.find(L':') == std::wstring_view::npos ? std::string{} : foldQuery(keyed.substr(0, keyed.find(L':')));
+            bool filter = key == "ext" || key == "size" || key == "modified" || key == "dm" || key == "in";
+            std::wstring& dst = filter ? filters : pattern;
+            if (!tok.empty()) {
+                if (!dst.empty()) dst.push_back(L' ');
+                dst.append(tok);
+            } else if (!filter && !pattern.empty()) {
+                pattern.push_back(L' ');  // runs of spaces are part of a pattern
+            }
+            i = j + 1;
+        }
+        while (!pattern.empty() && pattern.back() == L' ') pattern.pop_back();
+    }
+    if (pattern.empty()) {
+        if (stats) stats->error = "type a pattern";
+        return {};
+    }
+    FILETIME nowFt;
+    GetSystemTimeAsFileTime(&nowFt);
+    ParsedQuery pq = parseQuery(filters, int64_t((uint64_t(nowFt.dwHighDateTime) << 32) | nowFt.dwLowDateTime));
+
+    std::string pat = toUtf8(pattern);
+    // Path mode on a separator: / or an escaped backslash (\\). A lone backslash
+    // is an escape like \. or \d and says nothing about paths.
+    bool pathMode = false;
+    for (size_t k = 0; k < pat.size() && !pathMode; ++k) {
+        if (pat[k] == '/') pathMode = true;
+        else if (pat[k] == '\\') {
+            if (k + 1 < pat.size() && (pat[k + 1] == '\\' || pat[k + 1] == '/')) pathMode = true;
+            ++k;
+        }
+    }
+    if (pathMode) {
+        // Paths are matched with backslashes; a typed / (or \/) means a separator.
+        std::string t;
+        for (size_t k = 0; k < pat.size(); ++k) {
+            char c = pat[k];
+            if (c == '\\' && k + 1 < pat.size()) {
+                if (pat[k + 1] == '/') t += "\\\\";
+                else { t.push_back(c); t.push_back(pat[k + 1]); }
+                ++k;
+            } else if (c == '/') {
+                t += "\\\\";
+            } else {
+                t.push_back(c);
+            }
+        }
+        pat = std::move(t);
+    }
+    RE2::Options ro;
+    ro.set_case_sensitive(false);
+    ro.set_log_errors(false);
+    ro.set_never_capture(true);
+    ro.set_max_mem(64 << 20);
+    re2::FilteredRE2 filter(3);
+    int rid = 0;
+    if (filter.Add(pat, ro, &rid) != RE2::NoError) {
+        RE2 bad(pat, ro);
+        if (stats) stats->error = "pattern doesn't parse: " + lowerAscii(bad.error());
+        return {};
+    }
+    std::vector<std::string> atoms;
+    filter.Compile(&atoms);
+    const RE2& re = filter.GetRE2(rid);
+    // An atom outside ASCII might be lowercased differently from the index's
+    // own folding, and a prefilter that is wrong drops matches: run without.
+    bool usePrefilter = !atoms.empty();
+    for (auto& a : atoms)
+        for (unsigned char c : a)
+            if (c >= 0x80) usePrefilter = false;
+    {
+        std::vector<int> none, pot;
+        filter.AllPotentials(none, &pot);
+        if (!pot.empty()) usePrefilter = false;  // unfiltered: no atom is required
+    }
+
+    std::vector<std::pair<Volume*, uint32_t>> inDirs;
+    for (auto& p : pq.inPaths) {
+        Volume* v = nullptr;
+        uint32_t idx = 0;
+        if (im.resolve(p, v, idx)) inDirs.push_back({v, idx});
+    }
+    if (!pq.inPaths.empty() && inDirs.empty()) return {};
+
+    std::lock_guard cacheLock(im.cacheMu);
+    auto vols = im.all();
+    std::vector<std::shared_lock<std::shared_mutex>> locks;
+    for (auto* v : vols) locks.emplace_back(v->mu);
+
+    struct Task {
+        size_t vol;
+        size_t b, e;
+    };
+    std::vector<Task> tasks;
+    for (size_t k = 0; k < vols.size(); ++k) {
+        if (!inDirs.empty() && std::none_of(inDirs.begin(), inDirs.end(), [&](auto& p) { return p.first == vols[k]; }))
+            continue;
+        size_t n = vols[k]->d.count();
+        for (size_t b = 0; b < n; b += kChunk) tasks.push_back({k, b, std::min(n, b + kChunk)});
+    }
+    const size_t limit = std::clamp<size_t>(opts.limit, 1, 1000);
+    const size_t K = std::max<size_t>(limit * 4, 256);
+    const uint32_t now = nowSecs();
+    std::vector<std::vector<Cand>> heaps(tasks.size());
+    std::atomic<bool> partial{false};
+    std::atomic<uint64_t> scanned{0}, matched{0};
+    parallelFor(tasks.size(), [&](size_t t) {
+        const Task& tk = tasks[t];
+        const Volume& v = *vols[tk.vol];
+        const VolumeData& d = v.d;
+        auto& h = heaps[t];
+        std::unordered_map<uint32_t, std::string> memo;
+        std::vector<int> hit, pot;
+        std::string text, lower;
+        uint64_t local = 0;
+        for (size_t j = tk.b; j < tk.e; ++j) {
+            if ((j & 255) == 0 && (partial.load(std::memory_order_relaxed) || Clock::now() > deadline)) {
+                partial = true;
+                break;
+            }
+            ++local;
+            uint32_t i = uint32_t(j);
+            if (!passesFilters(pq, d, i, inDirs, v)) continue;
+            std::string_view subject;
+            std::string_view folded(d.pool.data() + d.foldOff[i], d.foldLen[i]);
+            if (pathMode) {
+                text = dirPathUtf8(v, d.parent[i], memo);
+                text.push_back('\\');
+                text.append(d.pool.data() + d.nameOff[i], d.nameLen[i]);
+                subject = text;
+                if (usePrefilter) {
+                    lower = lowerAscii(text);
+                    folded = lower;
+                }
+            } else {
+                subject = std::string_view(d.pool.data() + d.nameOff[i], d.nameLen[i]);
+            }
+            if (usePrefilter) {
+                hit.clear();
+                for (size_t a = 0; a < atoms.size(); ++a)
+                    if (folded.find(atoms[a]) != std::string_view::npos) hit.push_back(int(a));
+                if (hit.empty()) continue;
+                filter.AllPotentials(hit, &pot);
+                if (pot.empty()) continue;
+            }
+            if (!RE2::PartialMatch(re2::StringPiece(subject.data(), subject.size()), re)) continue;
+            matched.fetch_add(1, std::memory_order_relaxed);
+            uint64_t key = tiebreakBits(d, i, now);
+            Cand cd{key, (uint64_t(tk.vol) << 32) | i};
+            if (h.size() < K) {
+                h.push_back(cd);
+                std::push_heap(h.begin(), h.end(), std::greater<Cand>{});
+            } else if (cd > h.front()) {
+                std::pop_heap(h.begin(), h.end(), std::greater<Cand>{});
+                h.back() = cd;
+                std::push_heap(h.begin(), h.end(), std::greater<Cand>{});
+            }
+        }
+        scanned += local;
+    });
+    std::vector<Cand> all;
+    for (auto& h : heaps) all.insert(all.end(), h.begin(), h.end());
+    auto out = finishRanked(vols, all, limit, opts.access, stats);
+    if (stats) {
+        stats->scanned = scanned;
+        stats->matched = matched;
+        stats->partial = partial;
+    }
+    return out;
+}
+
+static std::vector<Result> searchMeaning(Index::Impl& im, const ParsedQuery& pq, const SearchOptions& opts,
+                                         SearchStats* stats) {
+    std::shared_ptr<const SemVocab> sv;
+    {
+        std::lock_guard g(im.semMu);
+        sv = im.sem;
+    }
+    if (!im.model.loaded()) {
+        if (stats) stats->error = "meaning search isn't available: the model file is missing";
+        return {};
+    }
+    if (!sv) {
+        if (stats) stats->error = "meaning search is still learning the names on this machine; try again shortly";
+        return {};
+    }
+    if (pq.words.empty()) {
+        if (stats) stats->error = "type a word to search by meaning";
+        return {};
+    }
+    std::vector<float> q;
+    if (!im.model.embed(pq.wordsText, q)) {
+        if (stats) stats->error = "none of those words are known to the meaning model";
+        return {};
+    }
+
+    // Per-token dot products, then every vocabulary word's cosine.
+    const Model2Vec& m = im.model;
+    std::vector<float> ts(m.tokens());
+    constexpr uint32_t kTokChunk = 4096;
+    parallelFor((m.tokens() + kTokChunk - 1) / kTokChunk, [&](size_t c) {
+        m.tokenScores(q.data(), ts.data(), uint32_t(c * kTokChunk), uint32_t(std::min<size_t>(m.tokens(), (c + 1) * kTokChunk)));
+    });
+    constexpr float kThreshold = 0.12f;  // potion-retrieval-32M: "invoice"~"bill" is 0.14
+    constexpr size_t kTopWords = 200;
+    const uint32_t W = sv->words();
+    constexpr uint32_t kWordChunk = 1u << 16;
+    const size_t wchunks = (W + kWordChunk - 1) / kWordChunk;
+    std::vector<std::vector<std::pair<float, uint32_t>>> closeBy(wchunks);
+    parallelFor(wchunks, [&](size_t c) {
+        uint32_t b = uint32_t(c * kWordChunk), e = std::min<uint32_t>(W, b + kWordChunk);
+        auto& out = closeBy[c];
+        for (uint32_t w = b; w < e; ++w) {
+            float s = 0;
+            for (uint32_t k = sv->tokOff[w]; k < sv->tokOff[w + 1]; ++k) s += ts[sv->toks[k]];
+            s *= sv->invNorm[w];
+            if (s >= kThreshold) out.push_back({s, w});
+        }
+    });
+    std::vector<std::pair<float, uint32_t>> best;
+    for (auto& n : closeBy) best.insert(best.end(), n.begin(), n.end());
+    std::sort(best.begin(), best.end(), std::greater<>{});
+    if (best.size() > kTopWords) best.resize(kTopWords);
+    // Kind words ride on extensions: "photo" lifts every .jpg a little, never above a name word.
+    std::vector<std::pair<uint16_t, uint32_t>> kindBoost;              // (score, extension word)
+    std::unordered_map<std::string_view, uint16_t> kindByExt;           // extension -> score
+    {
+        std::unordered_map<std::string_view, float> kindSim;
+        std::vector<float> kv;
+        for (auto& ek : sv->extKinds) {
+            float s = 0;
+            for (auto kw : *ek.kinds) {
+                auto it = kindSim.find(kw);
+                if (it == kindSim.end()) {
+                    float v = 0;
+                    if (m.embed(kw, kv))
+                        for (uint32_t d = 0; d < m.dim(); ++d) v += kv[d] * q[d];
+                    it = kindSim.emplace(kw, v).first;
+                }
+                s = std::max(s, it->second);
+            }
+            if (s < kThreshold + 0.1f) continue;
+            uint16_t add = uint16_t(s * 0.6f * 10000);
+            kindBoost.push_back({add, ek.word});
+            kindByExt[ek.ext] = add;
+        }
+    }
+
+    std::vector<std::pair<Volume*, uint32_t>> inDirs;
+    for (auto& p : pq.inPaths) {
+        Volume* v = nullptr;
+        uint32_t idx = 0;
+        if (im.resolve(p, v, idx)) inDirs.push_back({v, idx});
+    }
+    if (!pq.inPaths.empty() && inDirs.empty()) return {};
+    // The words a meaning query matched were the query; ext: and the rest stay filters.
+    ParsedQuery filters = pq;
+    filters.words.clear();
+
+    std::lock_guard cacheLock(im.cacheMu);
+    auto vols = im.all();
+    std::vector<std::shared_lock<std::shared_mutex>> locks;
+    for (auto* v : vols) locks.emplace_back(v->mu);
+    const uint32_t now = nowSecs();
+    std::vector<Cand> all;
+    uint64_t touchedTotal = 0;
+    for (size_t k = 0; k < vols.size(); ++k) {
+        const Volume& v = *vols[k];
+        auto vit = std::find_if(sv->vols.begin(), sv->vols.end(), [&](auto& x) { return x.v == &v; });
+        if (vit == sv->vols.end() || vit->epoch != v.epoch) continue;  // rescanned since the build
+        if (!inDirs.empty() && std::none_of(inDirs.begin(), inDirs.end(), [&](auto& p) { return p.first == &v; }))
+            continue;
+        const VolumeData& d = v.d;
+        auto& score = im.semScratch[&v];
+        if (score.size() < d.count()) score.assign(d.count(), 0);
+        std::vector<uint32_t> touched;
+        // Sum of the matched words' closeness, so two near words beat one.
+        for (auto& [s, w] : best) {
+            uint16_t add = uint16_t(std::clamp(s, 0.0f, 1.0f) * 10000);
+            vit->each(w, [&](uint32_t i) {
+                if (i >= d.count()) return;
+                if (score[i] == 0) touched.push_back(i);
+                score[i] = uint16_t(std::min<uint32_t>(65535, score[i] + add));
+            });
+        }
+        // Kind words (photo -> jpg) lift what a name word already found. Walking
+        // every .png on the disk costs 150 ms, so files reached only through
+        // their kind come from a bounded slice of each extension's postings.
+        if (!kindBoost.empty()) {
+            for (uint32_t i : touched) {
+                std::string_view name(d.pool.data() + d.foldOff[i], d.foldLen[i]);
+                size_t dot = name.rfind('.');
+                if (dot == std::string_view::npos) continue;
+                auto it = kindByExt.find(name.substr(dot + 1));
+                if (it != kindByExt.end())
+                    score[i] = uint16_t(std::min<uint32_t>(65535, score[i] + it->second));
+            }
+            size_t budget = 20000;
+            for (auto& [add, w] : kindBoost) {
+                size_t took = 0;
+                vit->each(w, [&](uint32_t i) {
+                    if (took >= budget / kindBoost.size() || i >= d.count() || score[i] != 0) return;
+                    ++took;
+                    touched.push_back(i);
+                    score[i] = add;
+                });
+            }
+        }
+        touchedTotal += touched.size();
+        for (uint32_t i : touched) {
+            uint16_t sc = score[i];
+            score[i] = 0;
+            if (!passesFilters(filters, d, i, inDirs, v)) continue;
+            uint64_t key = tiebreakBits(d, i, now);
+            key = (key & (1ull << 63)) | (uint64_t(sc) << 47) | ((key & ((1ull << 63) - 1)) >> 16);
+            all.push_back({key, (uint64_t(k) << 32) | i});
+        }
+    }
+    const size_t limit = std::clamp<size_t>(opts.limit, 1, 1000);
+    auto out = finishRanked(vols, all, limit, opts.access, stats);
+    if (stats) {
+        stats->matched = touchedTotal;
+        stats->nearWords = uint32_t(best.size());
+    }
+    return out;
+}
+
+bool Index::loadModel(const std::wstring& file, std::wstring* error) {
+    std::lock_guard g(impl_->buildMu);
+    return impl_->model.load(file, error);
+}
+
+SemanticStatus Index::semanticStatus() const {
+    std::lock_guard g(impl_->semMu);
+    SemanticStatus s = impl_->sem ? impl_->sem->st : SemanticStatus{};
+    s.modelLoaded = impl_->model.loaded();
+    return s;
+}
+
+bool Index::buildVocabulary() {
+    std::lock_guard bg(impl_->buildMu);
+    const Model2Vec& m = impl_->model;
+    if (!m.loaded()) return false;
+    auto t0 = Clock::now();
+    auto sv = std::make_shared<SemVocab>();
+    struct Hash {
+        using is_transparent = void;
+        size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
+    };
+    // Build-time only, and millions of small nodes: from one monotonic arena
+    // whose big blocks go back to the OS whole, instead of a heap left fragmented
+    // (that kept ~100 MB of private working set after the build).
+    std::pmr::monotonic_buffer_resource nodes(size_t(64) << 20);
+    std::pmr::unordered_map<std::string_view, uint32_t, Hash, std::equal_to<>> ids(&nodes);
+    ids.reserve(1u << 20);
+    std::vector<std::unique_ptr<char[]>> arena;
+    char* arenaPtr = nullptr;
+    size_t arenaLeft = 0;
+    uint64_t dropped = 0;
+    std::vector<uint16_t> tmp;
+    auto wordId = [&](std::string_view w) -> uint32_t {
+        auto it = ids.find(w);
+        if (it != ids.end()) return it->second;
+        uint32_t id = kNone;
+        tmp.clear();
+        if (keepWord(w) && m.tokenize(w, tmp)) {
+            id = uint32_t(sv->invNorm.size());
+            sv->toks.insert(sv->toks.end(), tmp.begin(), tmp.end());
+            sv->tokOff.push_back(uint32_t(sv->toks.size()));
+            float n = m.sumNorm(tmp.data(), tmp.size());
+            sv->invNorm.push_back(n > 0 ? 1.0f / n : 0.0f);
+        } else {
+            ++dropped;
+        }
+        if (arenaLeft < w.size()) {
+            size_t n = std::max<size_t>(1u << 20, w.size());
+            arena.push_back(std::make_unique<char[]>(n));
+            arenaPtr = arena.back().get();
+            arenaLeft = n;
+        }
+        std::memcpy(arenaPtr, w.data(), w.size());
+        ids.emplace(std::string_view(arenaPtr, w.size()), id);
+        arenaPtr += w.size();
+        arenaLeft -= w.size();
+        return id;
+    };
+
+    uint64_t postings = 0;
+    for (Volume* vp : impl_->all()) {
+        std::shared_lock lock(vp->mu);
+        const VolumeData& d = vp->d;
+        SemVocab::Vol vol;
+        vol.v = vp;
+        vol.epoch = vp->epoch;
+        std::vector<uint32_t> local;
+        auto entryWords = [&](uint32_t i) {
+            local.clear();
+            std::string_view orig(d.pool.data() + d.nameOff[i], d.nameLen[i]);
+            std::string_view fold(d.pool.data() + d.foldOff[i], d.foldLen[i]);
+            splitNameWords(orig, fold, (d.flags[i] & fSameLen) != 0, [&](std::string_view w) {
+                uint32_t id = wordId(w);
+                if (id != kNone && std::find(local.begin(), local.end(), id) == local.end()) local.push_back(id);
+            });
+        };
+        // Pass 1 sizes each word's delta-varint run, pass 2 writes it.
+        auto vlen = [](uint32_t v) { return v < (1u << 7) ? 1u : v < (1u << 14) ? 2u : v < (1u << 21) ? 3u : v < (1u << 28) ? 4u : 5u; };
+        std::vector<uint32_t> cnt, bytesOf, last;
+        const size_t n = d.count();
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!(d.flags[i] & fUsed) || i == d.root) continue;
+            entryWords(i);
+            for (uint32_t id : local) {
+                if (id >= cnt.size()) {
+                    size_t grow = std::max<size_t>(id + 1, cnt.size() * 3 / 2 + 1024);
+                    cnt.resize(grow, 0);
+                    bytesOf.resize(grow, 0);
+                    last.resize(grow, 0);
+                }
+                bytesOf[id] += vlen(i - last[id]);
+                last[id] = i;
+                ++cnt[id];
+            }
+        }
+        cnt.resize(sv->words(), 0);
+        bytesOf.resize(sv->words(), 0);
+        vol.off.assign(cnt.size() + 1, 0);
+        for (size_t w = 0; w < cnt.size(); ++w) vol.off[w + 1] = vol.off[w] + bytesOf[w];
+        vol.post.resize(vol.off.back());
+        std::vector<uint32_t> cur(vol.off.begin(), vol.off.end() - 1);
+        std::fill(last.begin(), last.end(), 0);
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!(d.flags[i] & fUsed) || i == d.root) continue;
+            entryWords(i);
+            for (uint32_t id : local) {
+                if (id >= cur.size()) continue;
+                uint32_t v = i - last[id];
+                last[id] = i;
+                while (v >= 0x80) {
+                    vol.post[cur[id]++] = uint8_t(v | 0x80);
+                    v >>= 7;
+                }
+                vol.post[cur[id]++] = uint8_t(v);
+            }
+        }
+        uint64_t volPostings = 0;
+        for (uint32_t c : cnt) volPostings += c;
+        postings += volPostings;
+        sv->vols.push_back(std::move(vol));
+    }
+    // Words that appeared only on a later volume leave earlier offsets short;
+    // searches bound-check against off.size(), so that is safe as it stands.
+    for (auto ext : allKindExtensions()) {
+        auto it = ids.find(ext);
+        if (it != ids.end() && it->second != kNone) sv->extKinds.push_back({it->second, ext, &kindWordsFor(ext)});
+    }
+    sv->st.modelLoaded = true;
+    sv->st.ready = true;
+    sv->st.words = sv->words();
+    sv->st.droppedWords = dropped;
+    sv->st.postings = postings;
+    uint64_t bytes = sv->toks.capacity() * 2 + sv->tokOff.capacity() * 4 + sv->invNorm.capacity() * 4 + m.bytes();
+    for (auto& v : sv->vols) bytes += v.off.capacity() * 4 + v.post.capacity();
+    sv->st.bytes = bytes;
+    sv->st.buildMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    {
+        std::lock_guard g(impl_->semMu);
+        impl_->sem = std::move(sv);
+    }
+    return true;
 }
 
 std::vector<Result> Index::justLanded(size_t n, AccessContext* access) {

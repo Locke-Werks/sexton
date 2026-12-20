@@ -38,6 +38,7 @@ public:
 
 private:
     WindowsSearchProvider fallback_;
+    NameSearchProvider walk_;
 };
 
 }  // namespace sexton::files

@@ -446,12 +446,13 @@ Item {
     // Search
     // -----------------------------------------------------------------
 
-    function runSearch(query) {
+    function runSearch(query, mode) {
         if (query.trim().length === 0 || here.length === 0) {
             clearSearch()
             return
         }
         search.root = here
+        search.mode = mode || "name"
         search.query = query
         searching = true
         search.start()
@@ -1172,8 +1173,11 @@ Item {
                  : folder.error.length > 0 ? qsTr("this folder can't be shown")
                  : tab.inBin ? qsTr("the recycle bin is empty")
                  : qsTr("this folder is empty")
-            text: tab.searching ? qsTr("nothing in %1 has a name containing “%2”.").arg(nav.title).arg(search.query)
-                                : folder.error
+            text: !tab.searching ? folder.error
+                : search.error.length > 0 ? search.error
+                : search.mode === "regex" ? qsTr("nothing in %1 has a name matching “%2”.").arg(nav.title).arg(search.query)
+                : search.mode === "meaning" ? qsTr("nothing in %1 has a name near “%2”.").arg(nav.title).arg(search.query)
+                : qsTr("nothing in %1 has a name containing “%2”.").arg(nav.title).arg(search.query)
         }
 
         // Files dropped from here, another Files window, Explorer or

@@ -118,6 +118,24 @@ std::optional<std::vector<ClientResult>> IndexClient::search(std::wstring_view q
     return decodeResults(r);
 }
 
+std::optional<SearchReply> IndexClient::search(std::wstring_view query, ClientMode mode, uint32_t limit) {
+    Out p;
+    p.put(limit);
+    p.put(uint8_t(mode));
+    p.str(query);
+    std::vector<uint8_t> r;
+    if (!call(opSearchEx, p.b, r)) return std::nullopt;
+    In in(r.data(), r.size());
+    uint8_t partial = 0;
+    SearchReply out;
+    if (!in.get(partial) || !in.str(out.error)) return std::nullopt;
+    out.partial = partial != 0;
+    auto rows = decodeResults(std::vector<uint8_t>(r.begin() + 3 + out.error.size() * 2, r.end()));
+    if (!rows) return std::nullopt;
+    out.results = std::move(*rows);
+    return out;
+}
+
 bool IndexClient::recordOpen(std::wstring_view path) {
     Out p;
     p.str(path);

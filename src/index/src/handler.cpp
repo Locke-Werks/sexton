@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "handler.h"
 
+#include "internal.h"
 #include "protocol.h"
 
 #include <algorithm>
@@ -56,6 +57,22 @@ std::vector<uint8_t> handleRequest(Index& index, AccessContext* access, const ui
         so.limit = std::min<uint32_t>(limit, 1000);
         so.access = access;
         putResults(body, index.search(q, so));
+        return finish(stOk, body);
+    }
+    case opSearchEx: {
+        uint32_t limit = 0;
+        uint8_t mode = 0;
+        std::wstring q;
+        if (!in.get(limit) || !in.get(mode) || !in.str(q) || !in.done() || mode > 2) return finish(stBadRequest, body);
+        SearchOptions so;
+        so.limit = std::min<uint32_t>(limit, 1000);
+        so.access = access;
+        so.mode = SearchMode(mode);
+        SearchStats st;
+        auto rs = index.search(q, so, &st);
+        body.put(uint8_t(st.partial));
+        body.str(fromUtf8(st.error));
+        putResults(body, rs);
         return finish(stOk, body);
     }
     case opRecordOpen: {

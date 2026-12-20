@@ -9,6 +9,8 @@
 
 #include <QDateTime>
 
+#include <optional>
+
 #include <windows.h>
 
 #include <shlwapi.h>
@@ -30,7 +32,66 @@ bool NameMatches(const QString& name, const QString& text)
     if (text.contains(u'*') || text.contains(u'?')) {
         return PathMatchSpecW(reinterpret_cast<PCWSTR>(name.utf16()), reinterpret_cast<PCWSTR>(text.utf16()));
     }
-    return name.contains(text, Qt::CaseInsensitive);
+    // Per word, so "report pdf" finds "Quarterly Report.pdf" the way the index does.
+    const QStringList words = text.split(u' ', Qt::SkipEmptyParts);
+    if (words.isEmpty()) {
+        return false;
+    }
+    const qsizetype dot = name.lastIndexOf(u'.');
+    const QStringView ext = dot > 0 ? QStringView(name).mid(dot) : QStringView();
+    for (const QString& w : words) {
+        if (w.size() > 1 && w.startsWith(u'.')) {
+            if (!ext.startsWith(w, Qt::CaseInsensitive)) {
+                return false;
+            }
+        } else if (!name.contains(w, Qt::CaseInsensitive)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+RegexMatcher::RegexMatcher(const QString& pattern)
+{
+    QString p;
+    for (qsizetype k = 0; k < pattern.size(); ++k) {
+        const QChar c = pattern.at(k);
+        if (c == u'\\' && k + 1 < pattern.size()) {
+            const QChar n = pattern.at(k + 1);
+            if (n == u'\\' || n == u'/') {
+                pathMode = true;
+                p += QStringLiteral("\\\\");
+            } else {
+                p += c;
+                p += n;
+            }
+            ++k;
+        } else if (c == u'/') {
+            pathMode = true;
+            p += QStringLiteral("\\\\");
+        } else {
+            p += c;
+        }
+    }
+    re = QRegularExpression(p, QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    if (!re.isValid()) {
+        error = QStringLiteral("pattern doesn't parse: %1").arg(re.errorString().toLower());
+    }
+}
+
+bool RegexMatcher::matches(const QString& folder, const QString& name) const
+{
+    if (!error.isEmpty()) {
+        return false;
+    }
+    if (pathMode) {
+        QString full = folder;
+        if (!full.endsWith(u'\\')) {
+            full += u'\\';
+        }
+        return re.match(full + name).hasMatch();
+    }
+    return re.match(name).hasMatch();
 }
 
 long NameSearchProvider::run(const SearchQuery& query, const sexton::CancelToken& cancel, const HitSink& sink)
@@ -38,6 +99,20 @@ long NameSearchProvider::run(const SearchQuery& query, const sexton::CancelToken
     std::vector<QString> pending{query.root};
     std::vector<SearchHit> batch;
     SearchProgress progress;
+    if (query.mode == SearchMode::Meaning) {
+        progress.error = QStringLiteral("meaning search needs the sexton index service, which isn't running");
+        sink({}, progress);
+        return S_OK;
+    }
+    std::optional<RegexMatcher> regex;
+    if (query.mode == SearchMode::Regex) {
+        regex.emplace(query.text);
+        if (!regex->error.isEmpty()) {
+            progress.error = regex->error;
+            sink({}, progress);
+            return S_OK;
+        }
+    }
     ULONGLONG last = GetTickCount64();
     auto flush = [&](bool force) {
         if (force || batch.size() >= kBatch || GetTickCount64() - last >= kFlushMs) {
@@ -75,7 +150,7 @@ long NameSearchProvider::run(const SearchQuery& query, const sexton::CancelToken
             }
             const QString name = QString::fromWCharArray(fd.cFileName);
             const bool is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            if (NameMatches(name, query.text)) {
+            if (regex ? regex->matches(dir, name) : NameMatches(name, query.text)) {
                 batch.push_back({ItemFromFindData(fd, dir), dir});
             }
             if (is_dir && query.recursive && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
@@ -121,6 +196,29 @@ void FolderSearch::setQuery(const QString& query)
     }
 }
 
+QString FolderSearch::mode() const
+{
+    switch (mode_) {
+    case SearchMode::Regex:
+        return QStringLiteral("regex");
+    case SearchMode::Meaning:
+        return QStringLiteral("meaning");
+    default:
+        return QStringLiteral("name");
+    }
+}
+
+void FolderSearch::setMode(const QString& mode)
+{
+    const SearchMode m = mode == QLatin1StringView("regex")    ? SearchMode::Regex
+                         : mode == QLatin1StringView("meaning")? SearchMode::Meaning
+                                                 : SearchMode::Name;
+    if (m != mode_) {
+        mode_ = m;
+        Q_EMIT modeChanged();
+    }
+}
+
 void FolderSearch::setIncludeHidden(bool on)
 {
     if (include_hidden_ != on) {
@@ -160,7 +258,8 @@ void FolderSearch::start()
     cancel_ = sexton::CancelToken();
     const sexton::CancelToken cancel = cancel_;
     const quint64 generation = generation_;
-    const SearchQuery query{root_, query_.trimmed(), include_hidden_, true};
+    // A regex keeps its spaces; leading and trailing ones are still noise.
+    const SearchQuery query{root_, query_.trimmed(), include_hidden_, true, mode_};
     const std::shared_ptr<SearchProvider> provider = provider_;
     const QPointer<QObject> guard(this);
     setRunning(true);

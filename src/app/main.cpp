@@ -109,18 +109,29 @@ public:
         if (!client_.connected() && !client_.connect(200)) {
             return out;
         }
-        auto rows = client_.search(text.toStdWString(), static_cast<uint32_t>(limit));
-        if (!rows) {
+        // The launcher searches by name. A leading "/" makes the rest a regex
+        // over the index ("/^readme\.md$", "/src/.*\.cpp$"): the one way into
+        // regex mode from here, since there is no mode switch in the launcher.
+        const bool regex = text.startsWith(u'/') && text.size() > 1;
+        const std::wstring q = (regex ? text.mid(1) : text).toStdWString();
+        auto reply = client_.search(q, regex ? sexton::index::ClientMode::regex : sexton::index::ClientMode::name,
+                                    static_cast<uint32_t>(limit));
+        if (!reply) {
             client_.disconnect();  // the service restarted; reconnect next time
             return out;
         }
-        for (const sexton::index::ClientResult& r : *rows) {
+        for (const sexton::index::ClientResult& r : reply->results) {
             sexton::launcher::Item item;
             item.target = QString::fromStdWString(r.path);
             const QFileInfo fi(item.target);
             item.name = fi.fileName();
             item.detail = QDir::toNativeSeparators(fi.absolutePath());
             sexton::launcher::ClassifyPath(item, (r.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+            // The ranker scores names against the typed text, which a pattern
+            // never resembles; the service already matched these, so they rank as exact.
+            if (regex) {
+                item.key = sexton::launcher::SearchKey(text);
+            }
             out.push_back(std::move(item));
         }
         return out;
