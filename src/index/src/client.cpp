@@ -38,9 +38,11 @@ bool IndexClient::connect(unsigned timeoutMs, bool requireService) {
         if (h != INVALID_HANDLE_VALUE) {
             if (requireService) {
                 // Pipe squatting defence (M5): only a session 0 process can be the real service.
-                ULONG pid = 0;
-                DWORD session = 0xFFFFFFFF;
-                if (!GetNamedPipeServerProcessId(h, &pid) || !ProcessIdToSessionId(pid, &session) || session != 0) {
+                // Ask the pipe, not the process: ProcessIdToSessionId opens the
+                // server process, which an unelevated caller may not do to a
+                // LocalSystem service, so every normal user was refused.
+                ULONG session = 0xFFFFFFFF;
+                if (!GetNamedPipeServerSessionId(h, &session) || session != 0) {
                     CloseHandle(h);
                     return false;
                 }

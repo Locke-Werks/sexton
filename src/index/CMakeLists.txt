@@ -66,6 +66,12 @@ if(NOT COMMAND sexton_add_test)
 endif()
 sexton_add_test(NAME sexton_index_tests COMMAND sexton_index_tests)
 
+# Talks to the installed service as an unelevated caller; skips when it isn't installed.
+add_executable(sexton_index_unelevated_test tests/unelevated_client_test.cpp)
+target_compile_options(sexton_index_unelevated_test PRIVATE ${_sx_opts})
+target_link_libraries(sexton_index_unelevated_test PRIVATE sexton_index_client advapi32)
+sexton_add_test(NAME sexton_index_unelevated_test COMMAND sexton_index_unelevated_test)
+
 # Phase check. Needs an elevated shell (raw volume reads); not part of the default ctest run.
 add_executable(sexton_index_bench tests/bench.cpp)
 target_include_directories(sexton_index_bench PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR}/../../tests)

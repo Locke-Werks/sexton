@@ -101,7 +101,7 @@ long NameSearchProvider::run(const SearchQuery& query, const sexton::CancelToken
     std::vector<SearchHit> batch;
     SearchProgress progress;
     if (query.mode == SearchMode::Meaning) {
-        progress.error = QStringLiteral("meaning search needs the sexton index service, which isn't running");
+        progress.error = QStringLiteral("meaning search needs the sexton index service, which can't be reached");
         sink({}, progress);
         return S_OK;
     }

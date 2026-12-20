@@ -169,6 +169,13 @@ long SextonIndexProvider::run(const SearchQuery& query, const sexton::CancelToke
     // Scoped in the service: filtering a global top-N here left a subfolder
     // search with nothing whenever its hits ranked below the rest of the disk.
     auto reply = client.search(ScopedText(query.root, words).toStdWString(), mode, kLimit);
+    if (!reply && query.mode == SearchMode::Meaning) {
+        // Connected, so the service is there: saying it isn't would send the
+        // user to restart something that is running.
+        progress.error = QStringLiteral("the sexton index service didn't answer the meaning search; try again");
+        sink({}, progress);
+        return S_OK;
+    }
     if (!reply) {
         return fallback();  // also an older service without opSearchEx
     }
