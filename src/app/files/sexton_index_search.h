@@ -29,6 +29,12 @@ public:
     // The words handed to the service: wildcards are a name pattern here
     // but mean nothing to the index, so they split the text into words.
     [[nodiscard]] static QString IndexText(const QString& text);
+    // The query the service gets: the words plus an in: filter for the root.
+    [[nodiscard]] static QString ScopedText(const QString& root, const QString& words);
+    // The on-disk recheck for an index hit: every word is in the name (a
+    // ".x" word matches the extension), as the service matched it. The
+    // whole text as one substring would drop "report pdf".
+    [[nodiscard]] static bool WordsMatch(const QString& name, const QString& text);
 
 private:
     WindowsSearchProvider fallback_;

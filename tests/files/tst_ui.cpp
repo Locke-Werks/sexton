@@ -320,6 +320,55 @@ private Q_SLOTS:
         QVERIFY(!t->property("searching").toBool());
     }
 
+    // Keys, not invokes: typing in the field runs a search in place, and
+    // Backspace edits text (the field's, or pending type-to-find) instead of
+    // navigating back.
+    void searchFieldKeys()
+    {
+        std::unique_ptr<QObject> win = load({{u"path"_s, root_}});
+        QVERIFY(win);
+        auto* window = qobject_cast<QQuickWindow*>(win.get());
+        QVERIFY(window);
+        QObject* t = tab(win.get());
+        QTRY_VERIFY_WITH_TIMEOUT(listed(t, 3), 10000);
+        // History to go back to, so a stray goBack is visible.
+        const QString alpha = root_ + u"\\alpha"_s;
+        QVERIFY(QMetaObject::invokeMethod(child(t, "nav"), "navigate", Q_ARG(QString, alpha)));
+        QTRY_VERIFY_WITH_TIMEOUT(sexton_test::SamePath(here(t), alpha), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(listed(t, 1), 10000);
+
+        QObject* field = win->findChild<QObject*>(u"searchField"_s);
+        QVERIFY(field);
+        window->requestActivate();
+        QVERIFY(QMetaObject::invokeMethod(field, "forceActiveFocus"));
+        QTRY_VERIFY(field->property("activeFocus").toBool());
+        for (char c : std::string_view("notesx")) {
+            QTest::keyClick(window, c);
+        }
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QCOMPARE(field->property("text").toString(), u"notes"_s);
+        QVERIFY(sexton_test::SamePath(here(t), alpha));  // Backspace in the field never navigates
+        QTRY_VERIFY_WITH_TIMEOUT(t->property("searching").toBool(), 5000);
+        QObject* search = child(t, "search");
+        QTRY_VERIFY_WITH_TIMEOUT(!search->property("running").toBool(), 30000);
+        QCOMPARE(search->property("query").toString(), u"notes"_s);
+        QCOMPARE(search->property("count").toInt(), 1);  // alpha/inner/deep notes.md
+        QVERIFY(sexton_test::SamePath(here(t), alpha));
+
+        // Cleared, then type-to-find in the list: Backspace eats the typed letter first.
+        field->setProperty("text", QString());
+        QTRY_VERIFY_WITH_TIMEOUT(!t->property("searching").toBool(), 5000);
+        call(t, "focusView");
+        QTest::keyClick(window, Qt::Key_I);
+        QCOMPARE(t->property("typed").toString(), u"i"_s);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QCOMPARE(t->property("typed").toString(), QString());
+        QVERIFY(sexton_test::SamePath(here(t), alpha));
+        // Nothing pending and no field focused: now Backspace is back.
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_VERIFY_WITH_TIMEOUT(sexton_test::SamePath(here(t), root_), 5000);
+    }
+
     // Into a zip as a folder, its Extract all strip, and extracting it with
     // the result shown in a new tab.
     void archive()

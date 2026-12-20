@@ -97,6 +97,34 @@ int main() {
     CHECK(ix.search(L"résumé").size() == 1);
     CHECK(ix.search(L"RÉSUMÉ").size() == 1);
 
+    // extensions are part of the name
+    {
+        Index ex;
+        ex.addSyntheticVolume(L'U');
+        ex.addSyntheticSd(L'U', 0, L"O:BAG:BAD:(A;;FA;;;WD)");
+        int64_t t0 = ft(2026, 1, 15);
+        ex.addSyntheticEntry(L'U', 100, 5, L"Report.pdf", 1, t0, F, 0);
+        ex.addSyntheticEntry(L'U', 101, 5, L"spec.md", 1, t0, F, 0);
+        ex.addSyntheticEntry(L'U', 102, 5, L"pdfkit notes.txt", 1, t0, F, 0);
+        ex.addSyntheticEntry(L'U', 103, 5, L"old.pdf.bak", 1, t0, F, 0);
+        ex.finishSynthetic(L'U');
+        auto q = ex.search(L"report pdf");
+        CHECK(q.size() == 1 && q[0].path == L"U:\\Report.pdf" && q[0].strong);
+        CHECK(ex.search(L"spec.md").size() == 1);
+        CHECK(ex.search(L"SPEC.MD").size() == 1);
+        q = ex.search(L"pdf");
+        CHECK(q.size() == 3);  // Report.pdf, pdfkit, old.pdf.bak
+        q = ex.search(L".pdf");
+        CHECK(q.size() == 1 && q[0].path == L"U:\\Report.pdf" && q[0].strong);
+        q = ex.search(L".pd");
+        CHECK(q.size() == 1 && q[0].strong);  // prefix of the extension
+        CHECK(ex.search(L".md spec").size() == 1);
+        CHECK(ex.search(L".txt report").empty());
+        q = ex.search(L"md");
+        CHECK(q.size() == 1 && q[0].strong);  // start of the extension is a word start
+        CHECK(ex.search(L"ext:pdf report").size() == 1);
+    }
+
     // strong before weak: "rep" starts a word in "Quarterly Report", is inside "prepare"
     r = ix.search(L"rep");
     CHECK(r.size() == 2 && r[0].path.ends_with(L"Quarterly Report.pdf") && r[0].strong && !r[1].strong);

@@ -496,6 +496,17 @@ bool boundaryAt(const char* orig, const char* fold, bool sameLen, size_t pos) {
     return false;
 }
 
+// A word that starts with '.' names the extension (".pdf" matches a.pdf and
+// a.pdfx, not a.pdf.bak); any other word is a substring of the full name,
+// extension included.
+bool wordHit(std::string_view name, std::string_view w) {
+    if (w.size() > 1 && w[0] == '.') {
+        size_t dot = name.rfind('.');
+        return dot != std::string_view::npos && dot != 0 && name.substr(dot).starts_with(w);
+    }
+    return name.find(w) != std::string_view::npos;
+}
+
 struct Cand {
     uint64_t key;
     uint64_t id;  // volume slot << 32 | dense index
@@ -510,6 +521,10 @@ static bool strongMatch(const VolumeData& d, uint32_t i, const std::vector<std::
     std::string_view name(fold, d.foldLen[i]);
     bool same = d.flags[i] & fSameLen;
     for (auto& w : words) {
+        if (w.size() > 1 && w[0] == '.') {
+            if (!wordHit(name, w)) return false;  // extension prefix: always a word start
+            continue;
+        }
         bool hit = false;
         for (size_t p = name.find(w); p != std::string_view::npos; p = name.find(w, p + 1)) {
             if (boundaryAt(orig, fold, same, p)) { hit = true; break; }
@@ -644,7 +659,7 @@ std::vector<Result> Index::search(std::wstring_view query, const SearchOptions& 
             }
             bool ok = true;
             for (auto& w : pq.words)
-                if (name.find(w) == std::string_view::npos) { ok = false; break; }
+                if (!wordHit(name, w)) { ok = false; break; }
             if (!ok) continue;
             if (!inDirs.empty()) {
                 bool under = false;

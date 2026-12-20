@@ -1040,7 +1040,18 @@ Item {
     }
 
     function typeToFind(event) {
-        if (searching || event.text.length === 0 || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier)))
+        if (searching || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier)))
+            return false
+        // Backspace edits the pending find text; the window only navigates
+        // back once there is none (see Main.qml), so a typo never leaves the folder.
+        if (event.key === Qt.Key_Backspace) {
+            if (typed.length === 0)
+                return false
+            typed = typed.slice(0, -1)
+            typedReset.restart()
+            return true
+        }
+        if (event.text.length === 0)
             return false
         const c = event.text
         if (c.charCodeAt(0) < 32 || c === " " && typed.length === 0)

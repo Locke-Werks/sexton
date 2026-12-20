@@ -535,7 +535,12 @@ AppWindow {
     // -----------------------------------------------------------------
 
     Shortcut { sequence: "Alt+Left"; onActivated: win.nav.goBack() }
-    Shortcut { sequence: "Backspace"; enabled: !win.textFocused; onActivated: win.nav.goBack() }
+    // Never while a field has focus or type-to-find holds text: there it edits.
+    Shortcut {
+        sequence: "Backspace"
+        enabled: !win.textFocused && !searchField.activeFocus && !(win.tab && win.tab.typed.length > 0)
+        onActivated: win.nav.goBack()
+    }
     Shortcut { sequence: "Alt+Right"; onActivated: win.nav.goForward() }
     Shortcut { sequence: "Alt+Up"; onActivated: win.nav.goUp() }
     Shortcut { sequences: ["Ctrl+L", "Alt+D", "F4"]; onActivated: address.edit() }
@@ -723,6 +728,7 @@ AppWindow {
 
                     SearchField {
                         id: searchField
+                        objectName: "searchField"
                         Layout.preferredWidth: 260
                         enabled: win.tab ? win.tab.writable : false
                         placeholderText: win.nav.title.length > 0 ? qsTr("search %1").arg(win.nav.title) : qsTr("search")

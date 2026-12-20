@@ -52,7 +52,7 @@ bool Probe(const QString& path, const SearchQuery& query, std::vector<SearchHit>
     }
     const QString folder = Parent(path);
     FolderItem item = ItemFromFindData(fd, folder);
-    if (!NameMatches(item.name, query.text)) {
+    if (!SextonIndexProvider::WordsMatch(item.name, query.text)) {
         return false;
     }
     out.push_back({std::move(item), folder});
@@ -65,6 +65,41 @@ void SextonIndexProvider::SetShareSearch(ShareSearch fn)
 {
     QMutexLocker lock(&g_share_mutex);
     g_share = std::move(fn);
+}
+
+QString SextonIndexProvider::ScopedText(const QString& root, const QString& words)
+{
+    QString r = QDir::toNativeSeparators(root);
+    // A drive root is the whole volume: no in: filter needed.
+    if (r.size() <= 3 && r.size() >= 2 && r.at(1) == u':') {
+        return words;
+    }
+    r.remove(u'"');
+    return QStringLiteral("\"in:%1\" %2").arg(r, words);
+}
+
+bool SextonIndexProvider::WordsMatch(const QString& name, const QString& text)
+{
+    if (text.contains(u'*') || text.contains(u'?')) {
+        return NameMatches(name, text);
+    }
+    const qsizetype dot = name.lastIndexOf(u'.');
+    const QString ext = dot > 0 ? name.mid(dot) : QString();
+    const QStringList words = text.split(u' ', Qt::SkipEmptyParts);
+    for (const QString& w : words) {
+        // Filters (ext:, size:, in:) were applied by the service.
+        if (w.contains(u':') && !w.startsWith(u'.')) {
+            continue;
+        }
+        if (w.startsWith(u'.') && w.size() > 1) {
+            if (!ext.startsWith(w, Qt::CaseInsensitive)) {
+                return false;
+            }
+        } else if (!name.contains(w, Qt::CaseInsensitive)) {
+            return false;
+        }
+    }
+    return !words.isEmpty();
 }
 
 QString SextonIndexProvider::IndexText(const QString& text)
@@ -119,7 +154,9 @@ long SextonIndexProvider::run(const SearchQuery& query, const sexton::CancelToke
     if (!client.connect(500)) {
         return fallback_.run(query, cancel, sink);
     }
-    auto rows = client.search(words.toStdWString(), kLimit);
+    // Scoped in the service: filtering a global top-N here left a subfolder
+    // search with nothing whenever its hits ranked below the rest of the disk.
+    auto rows = client.search(ScopedText(query.root, words).toStdWString(), kLimit);
     if (!rows) {
         return fallback_.run(query, cancel, sink);
     }
