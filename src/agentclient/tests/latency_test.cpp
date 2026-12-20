@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Phase check (live, against agent-server): a file created on the server shows
+// Phase check (live, against a live agent server): a file created on the server shows
 // up in the client's change stream within 1 s. 20 trials, reports p50/max.
 //
-// The probe files are created through one persistent `ssh agent-server sh` so
+// The probe files are created through one persistent ssh shell so
 // each trial pays one network hop for the command, not a fresh ssh handshake.
 // The clock starts when the touch command is written to that pipe and stops
 // when Client::changed() delivers the matching upsert, so the figure includes
@@ -19,6 +19,12 @@
 
 #include <algorithm>
 #include <cstdio>
+
+static QString sshAlias()
+{
+    const QString a = qEnvironmentVariable("SEXTON_AGENT_SSH");
+    return a.isEmpty() ? QStringLiteral("sexton-agent") : a;
+}
 
 using namespace sexton::agent;
 
@@ -57,15 +63,15 @@ int main(int argc, char** argv)
                 qint64(c.index().size()), c.seq());
 
     QProcess sh;
-    sh.start(QStringLiteral("ssh"), {QStringLiteral("-T"), QStringLiteral("agent-server"), QStringLiteral("sh")});
+    sh.start(QStringLiteral("ssh"), {QStringLiteral("-T"), sshAlias(), QStringLiteral("sh")});
     if (!sh.waitForStarted(10000)) {
-        std::printf("FAIL: cannot start ssh agent-server\n");
+        std::printf("FAIL: cannot start ssh to the agent server\n");
         return 1;
     }
     // Warm the shell so the first trial does not pay for the handshake.
     sh.write("echo ready\n");
     if (!waitFor([&] { return sh.canReadLine() || sh.waitForReadyRead(10); }, 15000)) {
-        std::printf("FAIL: ssh agent-server sh did not answer\n");
+        std::printf("FAIL: ssh shell on the agent server did not answer\n");
         return 1;
     }
     sh.readAll();

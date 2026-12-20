@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Live round trip of every write/compute op through the client against
-// agent-server: hash (checked against sha256sum on the box), compress, extract,
+// the agent server: hash (checked against sha256sum on the box), compress, extract,
 // batch rename + trash + restore, and the backups guard. Fixtures are made
 // and removed with root ssh under files/.sexton-test.
 
@@ -12,6 +12,12 @@
 #include <QProcess>
 
 #include <cstdio>
+
+static QString sshAlias()
+{
+    const QString a = qEnvironmentVariable("SEXTON_AGENT_SSH");
+    return a.isEmpty() ? QStringLiteral("sexton-agent") : a;
+}
 
 using namespace sexton::agent;
 
@@ -39,7 +45,7 @@ static bool waitFor(std::function<bool()> cond, int ms)
 static QString root(const QString& cmd)
 {
     QProcess p;
-    p.start(QStringLiteral("ssh"), {QStringLiteral("-T"), QStringLiteral("agent-server"), cmd});
+    p.start(QStringLiteral("ssh"), {QStringLiteral("-T"), sshAlias(), cmd});
     p.waitForFinished(60000);
     return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
 }

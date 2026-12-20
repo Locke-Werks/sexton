@@ -1,6 +1,6 @@
 # Provenance
 
-Strata: ``, remote `Locke-Werks/strata`, commit `f0268c9`. GPLv3.
+Strata: `Locke-Werks/strata`, commit `f0268c9`. GPLv3.
 
 | File here | Source | Changes |
 | --- | --- | --- |

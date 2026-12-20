@@ -56,7 +56,7 @@ cmake --build build
 ctest --test-dir build -LE "interactive|live|gui"
 ```
 
-The excluded labels need a desktop, a running service or the storage server.
+The excluded labels need a desktop, a running service or a reachable agent server.
 
 ## How it is laid out
 
@@ -71,24 +71,24 @@ The excluded labels need a desktop, a running service or the storage server.
 `docs/threat-model.md` covers why a SYSTEM service holding every file name on
 the box does not hand them to whoever asks.
 
-## The storage server
+## Linux indexing agent
 
 Sexton can also work a remote share it knows about. A small Rust agent
-(`agent/`) runs on the storage server behind the `S:` share and is reached over
-private network through SSH. It does search, hashing (BLAKE3, SHA-256), batched
+(`agent/`) runs on the Linux file server behind the share and is reached
+through SSH. It does search, hashing (BLAKE3, SHA-256), batched
 rename/move/trash/restore, and archive extract and compress on the server, so a
 few hundred gigabytes do not have to cross the wire to be renamed. Trash there
 lands in `.sexton-trash` with the original path kept. When the agent is not
 reachable, Sexton falls back to plain SMB and does the work itself, slower.
 
-`agent/DEPLOY.md` is the deployment record.
+`agent/DEPLOY.md` covers installing the agent.
 
 ## Status
 
 Written so far: the file manager (ported from Ossuary), the Win-key launcher,
 the index service, history tracing, the archive engine, collections, the file
 inspector (Strata parsers: PE, ZIP, PDF, images, TIFF, SQLite, GGUF, registry
-hives) and the storage agent and its client. 0.1.0 is the first build that
+hives) and the Linux agent and its client. 0.1.0 is the first build that
 installs as one product.
 
 Not done yet: the archive engine ships without NanaZip's extra codecs (Brotli,

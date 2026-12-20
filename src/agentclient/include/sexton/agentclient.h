@@ -43,7 +43,7 @@ namespace sexton::agent {
 
 struct Options {
     QString sshExe;      // empty: %SystemRoot%\System32\OpenSSH\ssh.exe, else "ssh" on PATH
-    QString host = QStringLiteral("<agent-host>");
+    QString host;        // empty: %SEXTON_AGENT_HOST%; still empty means no agent
     QString user = QStringLiteral("sexton");
     QString keyFile;     // empty: %USERPROFILE%\.ssh\sexton_ed25519
     QString localRoot = QStringLiteral("S:\\");

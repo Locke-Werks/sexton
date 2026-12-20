@@ -11,8 +11,8 @@ LOG=/root/sexton-deploy.log
 here=$(cd "$(dirname "$0")" && pwd)
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$LOG"; }
 
-# The private network subnet; the key is refused from anywhere else.
-FROM="${SEXTON_FROM:-<client-subnet>}"
+# Client subnets allowed to use the key; it is refused from anywhere else.
+FROM="${SEXTON_FROM:?set SEXTON_FROM to the allowed client subnets}"
 
 if ! getent passwd sexton >/dev/null; then
     useradd --system --user-group --home-dir /var/lib/sexton --no-create-home --shell /bin/sh sexton

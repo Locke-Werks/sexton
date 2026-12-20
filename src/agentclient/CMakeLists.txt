@@ -19,7 +19,7 @@ target_compile_features(sexton_agentclient PUBLIC cxx_std_23)
 target_include_directories(sexton_agentclient PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(sexton_agentclient PUBLIC Qt6::Core)
 
-# Live tests talk to agent-server and need the sexton key and `ssh agent-server`.
+# Live tests need a reachable agent server, the sexton key and an ssh host alias for it.
 # They are labelled so a plain `ctest` in CI can exclude them (-LE live).
 # Standalone lane builds lack the house test helpers; pull them in.
 if(NOT COMMAND sexton_add_test)

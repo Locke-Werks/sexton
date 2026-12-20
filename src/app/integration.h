@@ -2,7 +2,7 @@
 #pragma once
 
 // The seam between the files window and the other lanes: archive actions,
-// the index service, the agent-server agent, planned operations, the inspector
+// the index service, the Linux agent, planned operations, the inspector
 // and history. Exposed to QML as the context property `Host`, so the files
 // QML needs no compile-time knowledge of any lane.
 

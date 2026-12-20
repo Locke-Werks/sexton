@@ -1,14 +1,13 @@
-# sexton-agent on agent-server
+# sexton-agent
 
-Host: agent-server (Debian 13, kernel 6.12, private network <agent-host>). Volume: XFS
-`/dev/sda5` at `/srv/storage`, exported by Samba as share `storage`, mapped as
-`S:` on the client. There is no change-control repo on agent-server; this file and
-`/root/sexton-deploy.log` on the box are the record.
+The Linux indexing agent. It runs on the file server behind a share Sexton
+works with, and Sexton reaches it over SSH. Paths below assume the share is
+exported from `/srv/storage`.
 
 ## Language
 
-Rust. Single static-ish binary (glibc only), built in WSL Debian 12 (glibc
-2.36, runs on the box's 2.41), no toolchain installed on the box. fanotify,
+Rust. Single binary (glibc only), built on Debian 12 (glibc 2.36) so it runs on
+newer distributions without a toolchain on the server. fanotify,
 `open_by_handle_at` and `renameat2(RENAME_NOREPLACE)` are plain libc calls,
 and BLAKE3/SHA-256 come from maintained crates (`blake3`, `sha2`).
 
@@ -26,14 +25,15 @@ All units: `NoNewPrivileges`, `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX
 protections. Backups and `.sexton-trash` are also refused in code
 (`paths.rs`), so the read-only mount is the second layer, not the only one.
 
-Files on the box:
+Files installed:
 
 - `/opt/sexton/bin/sexton-agent` root:root 0755 (dir root:sexton 0755)
 - `/etc/systemd/system/sexton-{watch.service,writer.socket,writer@.service,archive.socket,archive@.service}`
 - user `sexton` (system, `/bin/sh`, password locked, home `/var/lib/sexton`)
 - `/var/lib/sexton` root:root 0755, `.ssh` root:sexton 0750, `authorized_keys` root:sexton 0640
-- `/etc/samba/smb.conf` `[storage]`: `vfs objects = acl_xattr streams_xattr`
-  (backup `/etc/samba/smb.conf.bak-sexton-<UTC stamp>`)
+
+For alternate data streams to survive over SMB, the Samba share needs
+`vfs objects = acl_xattr streams_xattr`.
 
 ## Protocol
 
@@ -61,34 +61,15 @@ success.
 
 ## Install / upgrade
 
-From Windows (build in WSL, stage, copy, run):
-
 ```
-wsl -d Debian -- bash -lc 'cd ~/sexton-build/agent && cargo build --release'
-scp sexton-agent deploy/* client.pub agent-server:/root/sexton-stage/
-ssh agent-server 'cd /root/sexton-stage && SEXTON_FROM="<client-subnet>,<client-subnet>" ./install.sh'
+cd agent && cargo build --release
+scp target/release/sexton-agent deploy/* client.pub <server>:/root/sexton-stage/
+ssh <server> 'cd /root/sexton-stage && SEXTON_FROM="<allowed client subnets>" ./install.sh'
 ```
 
-`client.pub` is `%USERPROFILE%\.ssh\sexton_ed25519.pub`. The `from=` list
-includes `<client-subnet>` because the client's connections arrive from
-`<client-address>`, not a private network address.
-
-## Change log (2026-12-19 / 20 UTC)
-
-1. Created system user `sexton`; home and `authorized_keys` root-owned.
-2. Installed binary and five units; enabled `sexton-watch.service`,
-   `sexton-writer.socket`, `sexton-archive.socket`.
-3. Widened `from=` to include `<client-subnet>` after the first login was refused.
-4. Regenerated the client key (the first had a literal `""` passphrase from a
-   PowerShell quoting slip).
-5. Samba: added `streams_xattr`, `testparm -s` clean, `smbcontrol smbd
-   reload-config`. smbd was not restarted.
-6. `smbcontrol 16354 close-share storage` so the client's existing tree connect
-   (from 2026-12-17) reconnected and picked up the new module. Only directory
-   handles were open at the time.
-7. Upgrades: progress field rename, 7-Zip path, generation seeded from clock.
-
-Not touched: sshd, firewall, private network, existing users.
+`client.pub` is the public half of the key Sexton connects with
+(`%USERPROFILE%\.ssh\sexton_ed25519.pub`). `SEXTON_FROM` becomes the key's
+`from=` restriction; list every subnet the client's connections can arrive from.
 
 ## Rollback
 
@@ -96,17 +77,9 @@ Not touched: sshd, firewall, private network, existing users.
 systemctl disable --now sexton-watch.service sexton-writer.socket sexton-archive.socket
 rm /etc/systemd/system/sexton-* && systemctl daemon-reload
 rm -rf /opt/sexton /var/lib/sexton && userdel sexton
-cp /etc/samba/smb.conf.bak-sexton-* /etc/samba/smb.conf && smbcontrol smbd reload-config
 ```
 
-## Phase check: kill mid-delete
+## Kill mid-delete check
 
-`tests/kill_midway.py`, run as root on the box (`python3 -I kill_midway.py`).
+`tests/kill_midway.py`, run as root on the server (`python3 -I kill_midway.py`).
 Prints one JSON line; exit 0 only when nothing is lost or duplicated.
-Results 2026-12-20, three runs:
-
-```
-{"files": 2000, "killed_after_progress": 50, "broker_final": {"done": true, "error": "backend closed the connection", "id": 1}, "in_place": 1944, "in_trash": 56, "lost": 0, "duplicated": 0, "midway": true}
-{"files": 2000, "killed_after_progress": 50, "broker_final": {"done": true, "error": "backend closed the connection", "id": 1}, "in_place": 1943, "in_trash": 57, "lost": 0, "duplicated": 0, "midway": true}
-{"files": 2000, "killed_after_progress": 50, "broker_final": {"done": true, "error": "backend closed the connection", "id": 1}, "in_place": 1942, "in_trash": 58, "lost": 0, "duplicated": 0, "midway": true}
-```

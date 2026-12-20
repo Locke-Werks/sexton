@@ -42,6 +42,8 @@ Client::Client(Options opts, QObject* parent) : QObject(parent), m_opts(std::mov
         const QString sys = envPath("SystemRoot") + QStringLiteral("/System32/OpenSSH/ssh.exe");
         m_opts.sshExe = QFileInfo::exists(sys) ? sys : QStringLiteral("ssh");
     }
+    if (m_opts.host.isEmpty())
+        m_opts.host = qEnvironmentVariable("SEXTON_AGENT_HOST");
     if (m_opts.keyFile.isEmpty())
         m_opts.keyFile = envPath("USERPROFILE") + QStringLiteral("/.ssh/sexton_ed25519");
     if (m_opts.cacheDir.isEmpty())
@@ -70,6 +72,8 @@ QString Client::cacheFile() const
 
 void Client::start()
 {
+    if (m_opts.host.isEmpty())
+        return;
     m_stopping = false;
     if (m_index.isEmpty() && loadCache())
         Q_EMIT indexReset();

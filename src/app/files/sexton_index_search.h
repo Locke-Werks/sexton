@@ -18,7 +18,7 @@ namespace sexton::files {
 // provider checks them.
 class SextonIndexProvider final : public SearchProvider {
 public:
-    // For roots on the agent-server share: names from the agent's mirrored
+    // For roots on the agent share: names from the agent's mirrored
     // index, or nothing when it is offline. Called on a pool thread; the
     // callee marshals to wherever the agent lives.
     using ShareSearch = std::function<std::vector<QString>(const QString& root, const QString& text, int limit)>;
