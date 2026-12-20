@@ -556,6 +556,8 @@ Item {
         menuAt = tab.mapFromGlobal(globalPos.x, globalPos.y)
         menuFile = ""
         pendingMenu = null
+        openWithPending = false
+        openWithSub = null
         if (row < 0) {
             menuBackground = true
             menuOnFolder = false
@@ -617,12 +619,42 @@ Item {
         showWhenReady()
     }
 
+    // The menu opens as soon as the shell's items are in. Finding Open with
+    // handlers can take over a second, so its submenu fills in afterwards.
     function showWhenReady() {
         const p = pendingMenu
-        if (!p || p.items === null || p.handlers === null)
+        if (!p || p.items === null)
             return
+        if (p.handlers === null) {
+            openWithPending = true
+            showMenu(p.token, p.items, "", [])
+            return
+        }
         pendingMenu = null
+        if (openWithSub) {
+            fillOpenWith(openWithSub, p.handlersToken, p.handlers)
+            openWithSub = null
+            return
+        }
+        if (openWithPending)
+            return
         showMenu(p.token, p.items, p.handlersToken, p.handlers)
+    }
+
+    property bool openWithPending: false
+    property var openWithSub: null
+
+    function fillOpenWith(sub, handlersToken, handlers) {
+        const path = menuFile
+        for (let i = handlers.length - 1; i >= 0; --i) {
+            const h = handlers[i]
+            const item = itemComponent.createObject(sub.contentItem, { text: h.name, iconSource: h.iconSource }) as MenuItem
+            const index = h.index
+            item.triggered.connect(() => shell.openWith(handlersToken, index, [path]))
+            sub.insertItem(0, item)
+        }
+        if (handlers.length > 0)
+            sub.insertItem(handlers.length, separatorComponent.createObject(sub.contentItem))
     }
 
     Timer {
@@ -761,6 +793,8 @@ Item {
         choose.triggered.connect(() => shell.chooseApp(path))
         sub.addItem(choose)
         menu.addMenu(sub)
+        if (openWithPending)
+            openWithSub = sub
     }
 
     function showMenu(token, items, handlersToken, handlers) {

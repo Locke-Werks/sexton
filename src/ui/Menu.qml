@@ -6,6 +6,9 @@ import QtQuick.Controls.Basic as B
 B.Menu {
     id: menu
 
+    // A top-level window of its own, so a menu opened near an edge is not
+    // cut off by the window it belongs to.
+    popupType: B.Popup.Window
     padding: 4
     // The widest item, so shortcuts and long entries fit without a width set
     // by hand in every app.
