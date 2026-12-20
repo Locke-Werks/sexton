@@ -732,7 +732,9 @@ AppWindow {
                         id: searchField
                         objectName: "searchField"
                         Layout.preferredWidth: 340
-                        enabled: win.tab ? win.tab.writable : false
+                        // Searching only reads, so a read-only or virtual
+                        // folder such as Home can still be searched.
+                        enabled: win.tab !== null
                         // One mode per window, kept across its tabs.
                         modes: ["name", "regex", "meaning"]
                         placeholderText: {

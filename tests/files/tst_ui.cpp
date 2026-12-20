@@ -23,6 +23,8 @@
 #include <QTest>
 #include <QVariantMap>
 #include <QJSValue>
+
+#include <windows.h>
 #include <QtQml/qqmlextensionplugin.h>
 
 #include <memory>
@@ -401,7 +403,12 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(!search->property("running").toBool(), 30000);
         QObject* errorText = win->findChild<QObject*>(u"searchError"_s);
         QVERIFY(errorText);
-        QTRY_VERIFY_WITH_TIMEOUT(errorText->property("text").toString().contains(u"index service"_s), 5000);
+        // Only the fallback walk refuses meaning; with the service installed
+        // on this machine the query goes to it instead.
+        const bool serviceUp = WaitNamedPipeW(LR"(\\.\pipe\sexton-index)", 0) != 0
+                               || GetLastError() == ERROR_SEM_TIMEOUT;
+        if (!serviceUp)
+            QTRY_VERIFY_WITH_TIMEOUT(errorText->property("text").toString().contains(u"index service"_s), 5000);
         // Back to regex, then a pattern that does not parse.
         QTest::keyClick(window, Qt::Key_R, Qt::AltModifier);
         field->setProperty("text", u"(unclosed"_s);

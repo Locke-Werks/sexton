@@ -8,6 +8,7 @@
 #include "windows_search.h"
 
 #include <QDateTime>
+#include <QDir>
 
 #include <optional>
 
@@ -259,7 +260,11 @@ void FolderSearch::start()
     const sexton::CancelToken cancel = cancel_;
     const quint64 generation = generation_;
     // A regex keeps its spaces; leading and trailing ones are still noise.
-    const SearchQuery query{root_, query_.trimmed(), include_hidden_, true, mode_};
+    // Virtual places such as Home have no path on disk; searching one means
+    // searching the user's own folders.
+    const bool onDisk = root_.size() >= 2 && (root_.at(1) == u':' || root_.startsWith(u"\\\\"));
+    const QString root = onDisk ? root_ : QDir::toNativeSeparators(QDir::homePath());
+    const SearchQuery query{root, query_.trimmed(), include_hidden_, true, mode_};
     const std::shared_ptr<SearchProvider> provider = provider_;
     const QPointer<QObject> guard(this);
     setRunning(true);
