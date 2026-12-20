@@ -1121,6 +1121,18 @@ AppWindow {
     }
     property bool showQueue: true
 
+    // A finished job stays a moment so its result can be read, then leaves;
+    // the panel goes with the last one. The toast carries the result and undo.
+    Connections {
+        target: Operations.queue
+        function onFinished() { queueSweep.restart() }
+    }
+    Timer {
+        id: queueSweep
+        interval: 2500
+        onTriggered: Operations.queue.clearFinished()
+    }
+
     // Collections: one popup, one view at a time, opened from the menu.
     function openCollection(which) {
         collectionPopup.which = which
