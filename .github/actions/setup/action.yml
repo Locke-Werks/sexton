@@ -1,0 +1,31 @@
+name: setup
+description: MSVC developer environment, Ninja and Qt 6.11.3 (cached)
+
+runs:
+  using: composite
+  steps:
+    - uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+
+    - uses: seanmiddleditch/gha-setup-ninja@v5
+
+    - name: Cache Qt
+      id: qt-cache
+      uses: actions/cache@v4
+      with:
+        path: C:\Qt\6.11.3
+        key: qt-6.11.3-msvc2022_64-${{ hashFiles('scripts/install_qt.py') }}
+
+    - name: Install Qt
+      if: steps.qt-cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: python scripts/install_qt.py --staging D:\qt-staging --downloads D:\qt-dl --final-root C:\Qt
+
+    - name: Export Qt root
+      shell: pwsh
+      run: |
+        $root = 'C:\Qt\6.11.3\msvc2022_64'
+        if (-not (Test-Path "$root\bin\qmake.exe")) { throw "Qt is missing at $root" }
+        "QT_ROOT=$root" >> $env:GITHUB_ENV
+        "$root\bin" >> $env:GITHUB_PATH

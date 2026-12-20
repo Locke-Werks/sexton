@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DCMAKE_PREFIX_PATH=$env:QT_ROOT"
+
+      - name: Build
+        run: cmake --build build
+
+      # interactive and gui need a desktop, live and network need an agent
+      # server and its key.
+      - name: Test
+        run: ctest --test-dir build -LE "interactive|live|gui|network" --output-on-failure --timeout 300
+
+      - name: Stage
+        shell: pwsh
+        run: ./scripts/stage.ps1 -Build build -Stage stage -QtRoot $env:QT_ROOT

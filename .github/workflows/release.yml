@@ -1,0 +1,133 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+env:
+  # Pinned. An older lwforge silently drops keys it does not know, which
+  # inverts `when` and `as = "user"` instead of disabling them.
+  FORGE_VERSION: v0.4.1
+
+jobs:
+  release:
+    runs-on: windows-2025
+    # AZURE_TENANT_ID and AZURE_CLIENT_ID are organization variables;
+    # AZURE_CLIENT_SECRET is a secret on this repository's `release`
+    # environment.
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the version
+        shell: pwsh
+        run: |
+          $tag   = "${{ github.ref_name }}" -replace '^v', ''
+          $toml  = (Select-String -Path installer/installer.toml -Pattern '^\s*version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $parts = foreach ($p in 'MAJOR', 'MINOR', 'PATCH') {
+            (Select-String -Path cmake/SextonVersion.cmake -Pattern "SEXTON_VERSION_$p (\d+)").Matches[0].Groups[1].Value
+          }
+          $cmake = $parts -join '.'
+          "tag=$tag  installer.toml=$toml  SextonVersion.cmake=$cmake"
+          if ($tag -ne $toml)  { throw "tag $tag does not match installer.toml $toml" }
+          if ($tag -ne $cmake) { throw "tag $tag does not match cmake/SextonVersion.cmake $cmake" }
+          "VERSION=$tag" >> $env:GITHUB_ENV
+
+      - uses: ./.github/actions/setup
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DCMAKE_PREFIX_PATH=$env:QT_ROOT"
+          cmake --build build
+
+      - name: Stage the payload
+        shell: pwsh
+        run: ./scripts/stage.ps1 -Build build -Stage stage -QtRoot $env:QT_ROOT
+
+      # Sign the payload BEFORE forging: Forge hashes payload members into the
+      # container and extracts them verbatim, so an unsigned binary going in is
+      # still unsigned on the installed machine.
+      - name: Sign the payload
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net
+          trusted-signing-account-name: specterpoint
+          certificate-profile-name: specterpoint
+          files-folder: stage
+          files-folder-filter: exe,dll
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify the payload signatures
+        shell: pwsh
+        run: |
+          foreach ($f in 'sexton.exe', 'sexton-shellhost.exe', 'sexton-elevate.exe', 'sexton-indexd.exe', 'sexton-7z.dll') {
+            $sig = Get-AuthenticodeSignature "stage/$f"
+            "$f : $($sig.Status)  $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') { throw "$f is $($sig.Status)" }
+          }
+
+      - name: Fetch Forge
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download $env:FORGE_VERSION --repo Locke-Werks/Forge --pattern '*.exe' --dir forge
+          foreach ($name in 'lwforge.exe', 'lwstub.exe') {
+            $sig = Get-AuthenticodeSignature "forge/$name"
+            "$name : $($sig.Status)"
+            if ($sig.Status -ne 'Valid') { throw "forge/$name is $($sig.Status)" }
+          }
+
+      - name: Forge the installer
+        shell: pwsh
+        run: |
+          ./forge/lwforge.exe build `
+            --config installer/installer.toml `
+            --payload stage `
+            --stub forge/lwstub.exe `
+            --out "dist/sexton-setup-$env:VERSION.exe"
+          if ($LASTEXITCODE -ne 0) { throw "lwforge failed: $LASTEXITCODE" }
+
+      - name: Sign the installer
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net
+          trusted-signing-account-name: specterpoint
+          certificate-profile-name: specterpoint
+          files-folder: dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify the installer
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature "dist/sexton-setup-$env:VERSION.exe"
+          "installer: $($sig.Status)  $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "installer is $($sig.Status)" }
+          ./forge/lwforge.exe inspect "dist/sexton-setup-$env:VERSION.exe"
+          if ($LASTEXITCODE -ne 0) { throw "the signed installer cannot read its own container" }
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" "dist/sexton-setup-$env:VERSION.exe" `
+            --repo "${{ github.repository }}" `
+            --title "Sexton ${{ github.ref_name }}" `
+            --generate-notes
