@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Index watcher. Runs as sexton with exactly the two capabilities fanotify
+# needs: CAP_SYS_ADMIN for a filesystem mark, CAP_DAC_READ_SEARCH for
+# open_by_handle_at and for reading every file it is asked to hash.
+# The volume is mounted read-only into this unit, so it cannot write.
+[Unit]
+Description=Sexton index watcher (fanotify on /srv/storage)
+RequiresMountsFor=/srv/storage
+After=local-fs.target
+
+[Service]
+Type=simple
+User=sexton
+Group=sexton
+Environment=SEXTON_ROOT=/srv/storage
+Environment=SEXTON_WATCH_SOCK=/run/sexton-watch/watch.sock
+ExecStart=/opt/sexton/bin/sexton-agent watch
+RuntimeDirectory=sexton-watch
+RuntimeDirectoryMode=0750
+AmbientCapabilities=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/srv/storage
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service fanotify_init fanotify_mark open_by_handle_at
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

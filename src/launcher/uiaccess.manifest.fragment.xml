@@ -1,0 +1,33 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!--
+  For the lead: merge into sexton.exe's application manifest.
+
+  Why: without uiAccess, Windows drops input Sexton sends to a window of
+  higher integrity (any elevated app). The Win-key hook then cannot replay
+  the swallowed Win release over an elevated foreground window, so it lets
+  the release through and the Start menu opens instead of the launcher
+  (KeyHook handles this safely: Win is never left stuck down).
+
+  uiAccess="true" only takes effect when all three hold:
+    1. the exe is Authenticode-signed (Azure Trusted Signing, as for every
+       Sexton binary), and
+    2. it runs from a secure location: under Program Files (or
+       Windows\System32), i.e. a machine-scope install, and
+    3. the manifest below is embedded.
+  An unsigned or per-user copy with this manifest fails to start
+  (ERROR_ELEVATION_REQUIRED / 0x800702E4), so dev builds must not embed it.
+
+  Risk handled in code: uiAccess is inherited by child processes started with
+  CreateProcess/ShellExecuteEx. The launcher therefore starts everything
+  non-elevated through Explorer (ShellExecuteUnelevated, IShellDispatch2 on
+  the desktop shell window), so children get Explorer's token, not ours.
+  "Run as administrator" (Ctrl+Shift+Enter) uses ShellExecuteEx runas, which
+  goes through consent.exe and does not inherit uiAccess either.
+-->
+<trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+  <security>
+    <requestedPrivileges>
+      <requestedExecutionLevel level="asInvoker" uiAccess="true"/>
+    </requestedPrivileges>
+  </security>
+</trustInfo>

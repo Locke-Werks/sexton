@@ -1,0 +1,7 @@
+/build*/
+/out/
+.vs/
+CMakeUserPresets.json
+*.user
+.reliquary-project
+.reliquary-project

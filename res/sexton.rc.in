@@ -1,0 +1,40 @@
+// Generated from res/sexton.rc.in by sexton_embed_resources. Edit the .in file.
+#include <windows.h>
+
+#define IDI_APPICON 1
+
+@SEXTON_ICON_LINE@
+
+VS_VERSION_INFO VERSIONINFO
+    FILEVERSION    @SEXTON_VERSION_RC@
+    PRODUCTVERSION @SEXTON_VERSION_RC@
+    FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+#ifdef _DEBUG
+    FILEFLAGS      VS_FF_DEBUG
+#else
+    FILEFLAGS      0x0L
+#endif
+    FILEOS         VOS_NT_WINDOWS32
+    FILETYPE       VFT_APP
+    FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "@SEXTON_COMPANY@"
+            VALUE "FileDescription",  "@SEXTON_RES_DESCRIPTION@"
+            VALUE "FileVersion",      "@SEXTON_VERSION_RC_STR@"
+            VALUE "InternalName",     "@SEXTON_RES_NAME@"
+            VALUE "LegalCopyright",   "@SEXTON_COPYRIGHT@"
+            VALUE "OriginalFilename", "@SEXTON_RES_NAME@.exe"
+            VALUE "ProductName",      "@SEXTON_PRODUCT@"
+            VALUE "ProductVersion",   "@SEXTON_VERSION_RC_STR@"
+        END
+    END
+
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

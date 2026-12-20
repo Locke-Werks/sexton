@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Only group sexton (the broker) can reach the writer.
+[Unit]
+Description=Sexton writer socket
+
+[Socket]
+ListenStream=/run/sexton/writer.sock
+SocketUser=root
+SocketGroup=sexton
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

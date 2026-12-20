@@ -1,0 +1,114 @@
+# Forge installer config for Sexton. Needs lwforge v0.4.0 or later
+# (pre_install hooks, options, as = "user"). Built against v0.4.1.
+#
+# The payload directory is not named here: lwforge takes it as --payload.
+# Paths in this file (icon) are relative to this file.
+
+[product]
+name         = "Sexton"
+version      = "0.1.0"
+publisher    = "Locke Werks"
+description  = "File manager and Win-key launcher"
+copyright    = "Copyright (C) 2026 Locke Werks. GPLv3."
+url          = "https://github.com/Locke-Werks/sexton"
+icon         = "../assets/sexton.ico"
+upgrade_code = "8f4c2d71-5b0e-4a3f-9c6d-2e7a1b9f0c53"
+aumid        = "LockeWerks.Sexton"
+
+[install]
+scope     = "machine"
+dir       = '{ProgramFiles}\Sexton'
+# The index service installs as LocalSystem, so elevation is not optional.
+elevation = "required"
+
+[[preflight]]
+type = "os_build"
+min  = 22000
+fail = "Sexton needs Windows 11."
+
+[[options]]
+id      = "launcher"
+label   = "Start the Sexton launcher when I sign in"
+detail  = "Adds a Run entry to your own user profile. Runs as you, not as the administrator."
+default = false
+
+[[options]]
+id      = "journal"
+label   = "Grow the NTFS change journal to 512 MB"
+detail  = "Applies to every local NTFS volume. A bigger journal means fewer full rescans after a long time off."
+default = false
+
+[[actions]]
+type   = "shortcut"
+target = '{InstallDir}\sexton.exe'
+name   = "Sexton"
+
+# --- install -----------------------------------------------------------------
+
+# Runs before any payload file is written, so on an upgrade it is the old
+# service and the old UI holding the files. sexton-indexd.exe must stay free of
+# Qt and of any DLL shipped beside it (static CRT), because nothing else from
+# this payload is on disk yet. Exits 0 when there is nothing to stop.
+[[hooks.pre_install]]
+id      = "stop-running"
+run     = "payload:sexton-indexd.exe"
+args    = ["--stop"]
+sha256  = "auto"
+timeout_ms = 60000
+
+# Creates %ProgramData%\Sexton\history readable by Users. The exe resolves
+# ProgramData itself: hook args have no known-folder token for it.
+[[hooks.post_install]]
+id      = "prepare-data"
+run     = "payload:sexton-indexd.exe"
+args    = ["--prepare-data"]
+sha256  = "auto"
+vital   = true
+
+[[hooks.post_install]]
+id      = "service"
+run     = "payload:sexton-indexd.exe"
+args    = ["--install"]
+sha256  = "auto"
+vital   = true
+
+[[hooks.post_install]]
+id      = "journal"
+run     = "payload:sexton-indexd.exe"
+args    = ["--set-journal-size", "512"]
+sha256  = "auto"
+when    = "journal"
+
+# HKCU belongs to whoever is installing, not to the elevated token, so this is
+# a per-user hook rather than a registry_write action.
+[[hooks.post_install]]
+id      = "autostart"
+run     = "payload:sexton.exe"
+args    = ["--autostart", "on"]
+sha256  = "auto"
+as      = "user"
+when    = "launcher"
+
+# --- uninstall ---------------------------------------------------------------
+
+[[hooks.pre_uninstall]]
+id      = "autostart-off"
+run     = "payload:sexton.exe"
+args    = ["--autostart", "off"]
+sha256  = "auto"
+as      = "user"
+when    = "launcher"
+
+[[hooks.pre_uninstall]]
+id      = "stop-running"
+run     = "payload:sexton-indexd.exe"
+args    = ["--stop"]
+sha256  = "auto"
+timeout_ms = 60000
+
+[[hooks.pre_uninstall]]
+id      = "service"
+run     = "payload:sexton-indexd.exe"
+args    = ["--uninstall"]
+sha256  = "auto"
+vital   = true
