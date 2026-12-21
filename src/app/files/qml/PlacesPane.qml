@@ -261,6 +261,20 @@ ListView {
         }
 
         contentItem: Item {
+            // The shell's own icon: the rail's colour comes from what the
+            // places are, not from painted categories.
+            Image {
+                id: placeIcon
+                source: row.iconSource
+                sourceSize: Qt.size(16, 16)
+                width: 16
+                height: 16
+                asynchronous: true
+                opacity: row.current || row.hovered ? 1 : 0.85
+                anchors.left: parent.left
+                anchors.leftMargin: 8 + 12
+                anchors.verticalCenter: title.verticalCenter
+            }
             Text {
                 id: title
                 text: row.name
@@ -269,8 +283,8 @@ ListView {
                 font.pixelSize: Theme.sizeNav
                 elide: Text.ElideRight
                 renderType: Text.QtRendering
-                anchors.left: parent.left
-                anchors.leftMargin: 8 + 14
+                anchors.left: placeIcon.right
+                anchors.leftMargin: 9
                 anchors.right: readout.left
                 anchors.rightMargin: 8
                 y: row.isDrive ? 7 : (parent.height - height) / 2

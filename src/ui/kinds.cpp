@@ -3,6 +3,8 @@
 
 #include <QHash>
 
+#include <algorithm>
+
 namespace sexton::ui {
 namespace {
 
@@ -116,6 +118,35 @@ QVariantList Kinds::totals(QAbstractItemModel *model, const QString &nameRole, c
     QVariantList out;
     for (double v : sums)
         out.append(v);
+    return out;
+}
+
+QStringList Kinds::extensionsIn(QAbstractItemModel *model, int kind, const QString &nameRole,
+                                const QString &sizeRole, const QString &folderRole) const
+{
+    QHash<QString, double> bytes;
+    if (model && kind >= 0 && kind < kKindCount) {
+        const int name = RoleId(model, nameRole), size = RoleId(model, sizeRole), folder = RoleId(model, folderRole);
+        if (name >= 0) {
+            const int n = model->rowCount();
+            for (int r = 0; r < n; ++r) {
+                const QModelIndex idx = model->index(r, 0);
+                if (folder >= 0 && idx.data(folder).toBool())
+                    continue;
+                const QString leaf = idx.data(name).toString();
+                if (static_cast<int>(KindOfName(leaf)) != kind)
+                    continue;
+                const qsizetype dot = leaf.lastIndexOf(u'.');
+                if (dot <= 0 || dot == leaf.size() - 1)
+                    continue;
+                bytes[leaf.mid(dot + 1).toLower()] += size >= 0 ? std::max(0.0, idx.data(size).toDouble()) : 0;
+            }
+        }
+    }
+    QStringList out = bytes.keys();
+    std::sort(out.begin(), out.end(), [&bytes](const QString &a, const QString &b) {
+        return bytes.value(a) != bytes.value(b) ? bytes.value(a) > bytes.value(b) : a < b;
+    });
     return out;
 }
 

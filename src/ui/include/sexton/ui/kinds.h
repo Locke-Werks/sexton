@@ -39,6 +39,13 @@ public:
     Q_INVOKABLE QVariantList totals(QAbstractItemModel *model, const QString &nameRole = QStringLiteral("name"),
                                     const QString &sizeRole = QStringLiteral("size"),
                                     const QString &folderRole = QStringLiteral("isFolder")) const;
+    // The extensions of one kind (an index into Theme.kinds) present among a
+    // model's files, most bytes first, without the dot. Files with no
+    // extension are left out: an ext: search cannot name them.
+    Q_INVOKABLE QStringList extensionsIn(QAbstractItemModel *model, int kind,
+                                         const QString &nameRole = QStringLiteral("name"),
+                                         const QString &sizeRole = QStringLiteral("size"),
+                                         const QString &folderRole = QStringLiteral("isFolder")) const;
     // The largest size in the model, for core lengths.
     Q_INVOKABLE double largest(QAbstractItemModel *model, const QString &sizeRole = QStringLiteral("size")) const;
 };

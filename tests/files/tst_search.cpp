@@ -84,6 +84,10 @@ void TestSearch::matches()
     QVERIFY(NameMatches(QStringLiteral("Report.DOCX"), QStringLiteral("report")));
     QVERIFY(!NameMatches(QStringLiteral("Report.DOCX"), QStringLiteral("xlsx")));
     QVERIFY(NameMatches(QStringLiteral("a.log"), QStringLiteral("*.LOG")));
+    QVERIFY(NameMatches(QStringLiteral("shot.PNG"), QStringLiteral("ext:jpg,png")));
+    QVERIFY(!NameMatches(QStringLiteral("shot.png.txt"), QStringLiteral("ext:png")));
+    QVERIFY(!NameMatches(QStringLiteral("README"), QStringLiteral("ext:md")));
+    QVERIFY(NameMatches(QStringLiteral("Report.md"), QStringLiteral("ext:.md report")));
     QVERIFY(NameMatches(QStringLiteral("a1.txt"), QStringLiteral("a?.txt")));
     QVERIFY(!NameMatches(QStringLiteral("a12.txt"), QStringLiteral("a?.txt")));
     QVERIFY(!NameMatches(QStringLiteral("anything"), QString()));

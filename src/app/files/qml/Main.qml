@@ -614,6 +614,20 @@ AppWindow {
         }
     }
 
+    // A kind picked on the strip: search this folder for the extensions of
+    // that kind it actually holds, so "images" here means its png and jpg.
+    function searchKind(kind) {
+        if (!win.tab || win.tab.searching)
+            return
+        const exts = Kinds.extensionsIn(win.tab.model, kind)
+        if (exts.length === 0)
+            return
+        const query = "ext:" + exts.join(",")
+        searchField.mode = "name"
+        searchField.text = query
+        win.tab.runSearch(query, "name")
+    }
+
     readonly property real folderBytes: {
         let t = 0
         for (const b of folderBands) t += b
@@ -819,6 +833,8 @@ AppWindow {
                         tall: true
                         bands: win.folderBands
                         share: 1
+                        interactive: win.tab !== null && !win.tab.searching
+                        onBandClicked: kind => win.searchKind(kind)
                     }
                     Row {
                         x: 16
@@ -833,6 +849,16 @@ AppWindow {
                                 readonly property real part: win.folderBands[index] / win.folderBytes
                                 visible: part > 0
                                 spacing: 6
+                                readonly property bool clickable: win.tab !== null && !win.tab.searching
+                                HoverHandler {
+                                    id: legendHover
+                                    enabled: parent.clickable
+                                    cursorShape: Qt.PointingHandCursor
+                                }
+                                TapHandler {
+                                    enabled: parent.clickable
+                                    onTapped: win.searchKind(parent.index)
+                                }
                                 Rectangle {
                                     width: 8
                                     height: 8
@@ -842,7 +868,8 @@ AppWindow {
                                 }
                                 Text {
                                     text: parent.modelData.label + " " + (parent.part < 0.01 ? "<1" : Math.round(parent.part * 100)) + "%"
-                                    color: Theme.dim
+                                    color: legendHover.hovered ? Theme.text : Theme.dim
+                                    font.underline: legendHover.hovered
                                     font.family: Theme.mono
                                     font.pixelSize: Theme.sizeMicro
                                 }

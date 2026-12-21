@@ -9,6 +9,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QRegularExpression>
 
 #include <optional>
 
@@ -41,7 +42,25 @@ bool NameMatches(const QString& name, const QString& text)
     const qsizetype dot = name.lastIndexOf(u'.');
     const QStringView ext = dot > 0 ? QStringView(name).mid(dot) : QStringView();
     for (const QString& w : words) {
-        if (w.size() > 1 && w.startsWith(u'.')) {
+        // "ext:png,jpg" as the index service reads it, so a search started
+        // from the strip means the same thing when the walk answers it.
+        if (w.startsWith(u"ext:", Qt::CaseInsensitive)) {
+            const QStringView have = ext.isEmpty() ? QStringView() : ext.mid(1);
+            bool any = false;
+            for (const QString& e : w.mid(4).split(QRegularExpression(QStringLiteral("[,;]")), Qt::SkipEmptyParts)) {
+                QStringView want(e);
+                while (want.startsWith(u'.')) {
+                    want = want.mid(1);
+                }
+                if (!want.isEmpty() && have.compare(want, Qt::CaseInsensitive) == 0) {
+                    any = true;
+                    break;
+                }
+            }
+            if (!any) {
+                return false;
+            }
+        } else if (w.size() > 1 && w.startsWith(u'.')) {
             if (!ext.startsWith(w, Qt::CaseInsensitive)) {
                 return false;
             }

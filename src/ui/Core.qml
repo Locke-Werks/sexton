@@ -8,12 +8,15 @@ import QtQuick
 //             since an unknown is never drawn as a guess.
 //   share     0..1 of the available width (callers pass sqrt(size/largest)).
 //   tall      14px instead of 8px (the strip along the window bottom).
+//   interactive  bands take clicks and report them through bandClicked.
 Item {
     id: core
 
     property var bands: []
     property real share: 1
     property bool tall: false
+    property bool interactive: false
+    signal bandClicked(int kind)
 
     implicitHeight: tall ? 14 : 8
     implicitWidth: 170
@@ -56,6 +59,16 @@ Item {
                 height: core.height
                 radius: Theme.radiusHair
                 color: Theme.kindHue(modelData)
+                opacity: bandHover.hovered || !core.interactive ? 1 : 0.88
+                HoverHandler {
+                    id: bandHover
+                    enabled: core.interactive
+                    cursorShape: Qt.PointingHandCursor
+                }
+                TapHandler {
+                    enabled: core.interactive
+                    onTapped: core.bandClicked(parent.modelData)
+                }
             }
         }
     }

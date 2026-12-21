@@ -16,6 +16,9 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QIcon>
+#include <QImage>
+#include <QPixmap>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -26,6 +29,7 @@
 #include <QVariantMap>
 
 #include <windows.h>
+#include <shobjidl.h>
 
 #include <cstring>
 
@@ -204,6 +208,23 @@ int main(int argc, char* argv[])
     QGuiApplication::setApplicationName(QStringLiteral("Sexton"));
     QGuiApplication::setOrganizationName(QStringLiteral("Locke Werks"));
     QGuiApplication::setApplicationVersion(QStringLiteral(SEXTON_VERSION_STRING));
+
+    // Qt only draws an icon it was given; without this the taskbar button of
+    // a running window shows the generic one, whatever the exe carries.
+    {
+        QIcon icon;
+        for (const int px : {16, 20, 24, 32, 40, 48, 64, 256}) {
+            if (HICON h = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, px, px, LR_DEFAULTCOLOR))) {
+                icon.addPixmap(QPixmap::fromImage(QImage::fromHICON(h)));
+                DestroyIcon(h);
+            }
+        }
+        if (!icon.isNull())
+            QGuiApplication::setWindowIcon(icon);
+    }
+    // The same identity the installer stamps on the Start menu shortcut, so
+    // a running window groups with its pinned button.
+    SetCurrentProcessExplicitAppUserModelID(L"LockeWerks.Sexton");
 
     const QStringList rawArgs = QGuiApplication::arguments();
     const Args args = Parse(rawArgs);
