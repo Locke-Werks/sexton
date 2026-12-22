@@ -550,6 +550,19 @@ private Q_SLOTS:
         const QString copied = root_ + u"\\beta\\notes.txt"_s;
         call(win.get(), "performDrop", {QStringList{root_ + u"\\notes.txt"_s}, root_ + u"\\beta"_s, u"folder"_s, 1, QByteArray()});
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(copied), 10000);
+        // The file is there from the start of the copy, which holds it open
+        // until it has been written and read back.
+        using sexton::core::OpQueue;
+        const OpQueue* queue = sexton::core::Operations::instance()->queue();
+        const auto copyDone = [queue] {
+            for (int row = 0; row < queue->rowCount(); ++row) {
+                if (queue->data(queue->index(row), OpQueue::StateRole).toString() != u"done"_s) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(copyDone(), 10000);
         QVERIFY(QFile::remove(copied));
         call(win.get(), "clearDropHighlight");
     }
