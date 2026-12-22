@@ -763,8 +763,6 @@ private Q_SLOTS:
         *picked_ += v.toStringList();
     }
 
-    // An item's menu with no helper running: Files' own entries, the Open
-    // with submenu with only the chooser, and the zip entries.
     // The queue panel: a failed job says so in the message bar, can be closed
     // by hand at once, and otherwise leaves by itself. So does a job cancelled
     // before it ran.
@@ -849,6 +847,8 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 0, 10000);
     }
 
+    // An item's menu with no helper running: Files' own entries, the Open
+    // with submenu with only the chooser, and the zip entries.
     void itemMenu()
     {
         std::unique_ptr<QObject> win = load({{u"path"_s, root_}});
