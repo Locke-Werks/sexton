@@ -80,6 +80,13 @@ Rectangle {
                             text: qsTr("cancel")
                             onClicked: root.queue.cancel(job.index)
                         }
+                        ToolButton {
+                            objectName: "dismissJob"
+                            visible: job.jobState === "done" || job.jobState === "failed" || job.jobState === "cancelled"
+                            glyph: Metrics.glyph.close
+                            tip: qsTr("dismiss")
+                            onClicked: root.queue.dismiss(job.index)
+                        }
                     }
                     Rectangle {
                         Layout.fillWidth: true

@@ -112,6 +112,9 @@ public:
     Q_INVOKABLE void pause(int row);
     Q_INVOKABLE void resume(int row);
     Q_INVOKABLE void cancel(int row);
+    // Removes one row that is done, failed or cancelled; any other stays.
+    Q_INVOKABLE void dismiss(int row);
+    // Removes every row that is done, failed or cancelled.
     Q_INVOKABLE void clearFinished();
 
 Q_SIGNALS:
@@ -119,6 +122,9 @@ Q_SIGNALS:
     void countChanged();
     // "moved 1,204 files"; undoable when it went to the undo stack
     void finished(const QString& text, bool ok, bool undoable);
+    // A row became done, failed or cancelled. Unlike finished(), this also
+    // covers a job cancelled before it ever ran, which has no result to tell.
+    void settled();
 
 public:
     // Called on the GUI thread with each finished job's undo record.
@@ -127,8 +133,10 @@ public:
 private:
     struct Job;
     void worker();
-    void refresh(Job* job);
+    void refresh(const std::shared_ptr<Job>& job);
     int rowOf(const Job* job) const;
+    bool settledAt(int row) const;
+    void removeRow(int row);
 
     std::vector<std::shared_ptr<Job>> jobs_;
     std::deque<std::shared_ptr<Job>> pending_;

@@ -39,6 +39,7 @@
 #include "integration.h"
 
 #include "sexton/history_model.h"
+#include "sexton/ops.h"
 #include "sexton/inspector.h"
 
 #include <QQmlContext>
@@ -764,6 +765,80 @@ private Q_SLOTS:
 
     // An item's menu with no helper running: Files' own entries, the Open
     // with submenu with only the chooser, and the zip entries.
+    // The queue panel: a failed job says so in the message bar, can be closed
+    // by hand at once, and otherwise leaves by itself. So does a job cancelled
+    // before it ran.
+    void queuePanel()
+    {
+        using namespace sexton::core;
+        std::unique_ptr<QObject> win = load({{u"path"_s, root_}});
+        QVERIFY(win);
+        QTRY_VERIFY_WITH_TIMEOUT(listed(tab(win.get()), 3), 10000);
+        auto* window = qobject_cast<QQuickWindow*>(win.get());
+        QVERIFY(window);
+        OpQueue* queue = Operations::instance()->queue();
+        queue->clearFinished();  // the queue outlives each test's window
+        const auto state = [queue](int row) { return queue->data(queue->index(row), OpQueue::StateRole).toString(); };
+
+        // Planned while the source exists, run after it has gone.
+        QTemporaryDir scratch;
+        const QString source = scratch.filePath(u"gone.txt"_s);
+        const auto enqueueCopy = [&](bool fails) {
+            QVERIFY(sexton_test::WriteFile(source, "sexton"));
+            Plan plan = buildPlan(OpKind::Copy, {source}, scratch.path() + u"/to"_s);
+            QVERIFY(!plan.needsReview());
+            if (fails) {
+                QVERIFY(QFile::remove(source));
+            }
+            queue->enqueue(std::move(plan));
+        };
+        QVERIFY(QDir().mkpath(scratch.path() + u"/to"_s));
+
+        // The row's own dismiss button, once the panel shows one.
+        const auto button = [&]() -> QQuickItem* {
+            QList<QQuickItem*> items{window->contentItem()};
+            while (!items.isEmpty()) {
+                QQuickItem* i = items.takeFirst();
+                if (i->objectName() == "dismissJob"_L1 && i->isVisible() && i->width() > 0) {
+                    return i;
+                }
+                items += i->childItems();
+            }
+            return nullptr;
+        };
+
+        enqueueCopy(true);
+        QTRY_COMPARE_WITH_TIMEOUT(win->property("messageKind").toString(), u"error"_s, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(win->property("message").toString(), u"copied 0 items, 1 failed"_s, 10000);
+        QCOMPARE(queue->rowCount(), 1);
+        QCOMPARE(state(0), u"failed"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(button(), 2000);
+        QQuickItem* close = button();
+        // Well inside the 2.5 s the sweep waits, so the click is what removes it.
+        QTest::qWait(100);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          close->mapToScene(QPointF(close->width() / 2, close->height() / 2)).toPoint());
+        QCOMPARE(queue->rowCount(), 0);
+        // Closing the row leaves the message.
+        QCOMPARE(win->property("message").toString(), u"copied 0 items, 1 failed"_s);
+
+        // Left alone, the row goes by itself.
+        enqueueCopy(true);
+        QTRY_COMPARE_WITH_TIMEOUT(state(0), u"failed"_s, 10000);
+        shoot(win.get(), "queue-failed");
+        QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 0, 10000);
+
+        queue->setPaused(true);
+        enqueueCopy(false);
+        QCOMPARE(state(0), u"queued"_s);
+        QVERIFY(!button());
+        shoot(win.get(), "queue-queued");
+        queue->cancel(0);
+        QCOMPARE(state(0), u"cancelled"_s);
+        QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 0, 10000);
+        queue->setPaused(false);
+    }
+
     void itemMenu()
     {
         std::unique_ptr<QObject> win = load({{u"path"_s, root_}});

@@ -335,9 +335,9 @@ int OpQueue::rowOf(const Job* job) const
     return -1;
 }
 
-void OpQueue::refresh(Job* job)
+void OpQueue::refresh(const std::shared_ptr<Job>& job)
 {
-    const int r = rowOf(job);
+    const int r = job ? rowOf(job.get()) : -1;
     if (r >= 0) {
         Q_EMIT dataChanged(index(r), index(r));
     }
@@ -352,7 +352,10 @@ int OpQueue::enqueue(Plan plan)
     job->progress.totalFiles = job->plan.files;
     Job* raw = job.get();
     // Callbacks run on the worker; the model is touched only on this thread.
-    job->control.progress = [this, raw](const Progress& p) {
+    // What they post here can arrive after the row was removed, so it carries
+    // a weak pointer. The worker keeps the job alive while they run.
+    const std::weak_ptr<Job> weak = job;
+    job->control.progress = [this, raw, weak](const Progress& p) {
         {
             std::lock_guard lock(raw->m);
             const auto now = std::chrono::steady_clock::now();
@@ -365,15 +368,15 @@ int OpQueue::enqueue(Plan plan)
             }
             raw->progress = p;
         }
-        QMetaObject::invokeMethod(this, [this, raw] { refresh(raw); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, weak] { refresh(weak.lock()); }, Qt::QueuedConnection);
     };
-    job->control.waiting = [this, raw](const QString& who) {
+    job->control.waiting = [this, raw, weak](const QString& who) {
         {
             std::lock_guard lock(raw->m);
             raw->waitingOn = who;
             raw->state = who.isEmpty() ? QStringLiteral("running") : QStringLiteral("waiting");
         }
-        QMetaObject::invokeMethod(this, [this, raw] { refresh(raw); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, weak] { refresh(weak.lock()); }, Qt::QueuedConnection);
     };
     beginInsertRows({}, rowCount(), rowCount());
     jobs_.push_back(job);
@@ -400,14 +403,16 @@ void OpQueue::worker()
             job = pending_.front();
             pending_.pop_front();
         }
-        if (job->control.cancel) {
-            continue;
-        }
         {
+            // Under the lock cancel() takes, so a job is either skipped here or
+            // seen as running there, never marked cancelled and then run.
             std::lock_guard lock(job->m);
+            if (job->control.cancel) {
+                continue;
+            }
             job->state = job->control.paused ? QStringLiteral("paused") : QStringLiteral("running");
         }
-        QMetaObject::invokeMethod(this, [this, j = job.get()] { refresh(j); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, job] { refresh(job); }, Qt::QueuedConnection);
 
         ExecResult r = execute(job->plan, FileSystem::real(), &job->control);
 
@@ -432,13 +437,14 @@ void OpQueue::worker()
         }
         QMetaObject::invokeMethod(
             this,
-            [this, j = job.get(), text, ok = r.ok(), undo = r.undo] {
-                refresh(j);
+            [this, job, text, ok = r.ok(), undo = r.undo] {
+                refresh(job);
                 const bool undoable = !undo.empty();
                 if (undoable && onUndo) {
                     onUndo(undo);
                 }
                 Q_EMIT finished(text, ok, undoable);
+                Q_EMIT settled();
             },
             Qt::QueuedConnection);
     }
@@ -484,7 +490,7 @@ void OpQueue::pause(int row)
             j.state = QStringLiteral("paused");
         }
     }
-    refresh(&j);
+    refresh(jobs_[row]);
 }
 
 void OpQueue::resume(int row)
@@ -500,7 +506,7 @@ void OpQueue::resume(int row)
             j.state = QStringLiteral("running");
         }
     }
-    refresh(&j);
+    refresh(jobs_[row]);
 }
 
 void OpQueue::cancel(int row)
@@ -509,24 +515,49 @@ void OpQueue::cancel(int row)
         return;
     }
     Job& j = *jobs_[row];
+    bool neverRan = false;
     j.control.cancel = true;
     {
         std::lock_guard lock(j.m);
-        if (j.state == u"queued") {
+        neverRan = j.state == u"queued";
+        if (neverRan) {
             j.state = QStringLiteral("cancelled");
         }
     }
-    refresh(&j);
+    refresh(jobs_[row]);
+    // The worker skips a job that never ran, so nothing else reports it.
+    if (neverRan) {
+        Q_EMIT settled();
+    }
+}
+
+bool OpQueue::settledAt(int row) const
+{
+    const QString s = data(index(row), StateRole).toString();
+    return s == u"done" || s == u"failed" || s == u"cancelled";
+}
+
+void OpQueue::removeRow(int row)
+{
+    beginRemoveRows({}, row, row);
+    jobs_.erase(jobs_.begin() + row);
+    endRemoveRows();
+}
+
+void OpQueue::dismiss(int row)
+{
+    if (row < 0 || row >= rowCount() || !settledAt(row)) {
+        return;
+    }
+    removeRow(row);
+    Q_EMIT countChanged();
 }
 
 void OpQueue::clearFinished()
 {
     for (int i = rowCount() - 1; i >= 0; --i) {
-        const QString s = data(index(i), StateRole).toString();
-        if (s == u"done" || s == u"cancelled") {
-            beginRemoveRows({}, i, i);
-            jobs_.erase(jobs_.begin() + i);
-            endRemoveRows();
+        if (settledAt(i)) {
+            removeRow(i);
         }
     }
     Q_EMIT countChanged();

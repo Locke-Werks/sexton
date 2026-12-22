@@ -1148,11 +1148,11 @@ AppWindow {
     }
     property bool showQueue: true
 
-    // A finished job stays a moment so its result can be read, then leaves;
+    // A done, failed or cancelled job stays a moment so it can be read, then leaves;
     // the panel goes with the last one. The toast carries the result and undo.
     Connections {
         target: Operations.queue
-        function onFinished() { queueSweep.restart() }
+        function onSettled() { queueSweep.restart() }
     }
     Timer {
         id: queueSweep
