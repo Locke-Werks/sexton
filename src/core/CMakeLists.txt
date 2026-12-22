@@ -80,4 +80,10 @@ if(SEXTON_BUILD_TESTS OR SEXTON_CORE_STANDALONE)
     sexton_add_test(NAME core_plan
         COMMAND tst_core $<TARGET_FILE:sexton_lockholder> $<TARGET_FILE:sexton-elevate>)
     set_tests_properties(core_plan PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(tst_queue_failed tests/tst_queue_failed.cpp)
+    target_include_directories(tst_queue_failed PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests")
+    target_compile_definitions(tst_queue_failed PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(tst_queue_failed PRIVATE sexton_core)
+    sexton_add_test(NAME core_queue_failed COMMAND tst_queue_failed TIMEOUT 60)
 endif()
