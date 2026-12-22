@@ -6,7 +6,7 @@
 
 [product]
 name         = "Sexton"
-version      = "0.2.0"
+version      = "0.2.1"
 publisher    = "Locke Werks"
 description  = "File manager and Win-key launcher"
 copyright    = "Copyright (C) 2026 Locke Werks. GPLv3."
