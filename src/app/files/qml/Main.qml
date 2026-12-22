@@ -1157,6 +1157,9 @@ AppWindow {
     Timer {
         id: queueSweep
         interval: 2500
+        // The queue outlives a window: one closed before its sweep leaves rows
+        // for the next to clear.
+        running: true
         onTriggered: Operations.queue.clearFinished()
     }
 

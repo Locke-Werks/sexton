@@ -837,6 +837,16 @@ private Q_SLOTS:
         QCOMPARE(state(0), u"cancelled"_s);
         QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 0, 10000);
         queue->setPaused(false);
+
+        // A window closed before its sweep: the next one clears the row.
+        enqueueCopy(true);
+        QTRY_COMPARE_WITH_TIMEOUT(state(0), u"failed"_s, 10000);
+        QCoreApplication::processEvents();
+        win.reset();
+        QCOMPARE(queue->rowCount(), 1);
+        win = load({{u"path"_s, root_}});
+        QVERIFY(win);
+        QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 0, 10000);
     }
 
     void itemMenu()
