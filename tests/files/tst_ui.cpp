@@ -778,7 +778,8 @@ private Q_SLOTS:
 
     // The queue panel: a failed job says so in the message bar, can be closed
     // by hand at once, and otherwise leaves by itself. So does a job cancelled
-    // before it ran.
+    // before it ran. Pause, resume and cancel are drawn while they apply, and
+    // work.
     void queuePanel()
     {
         using namespace sexton::core;
@@ -805,17 +806,52 @@ private Q_SLOTS:
         };
         QVERIFY(QDir().mkpath(scratch.path() + u"/to"_s));
 
-        // The row's own dismiss button, once the panel shows one.
-        const auto button = [&]() -> QQuickItem* {
+        // A button of the panel by its object name, while it shows.
+        const auto button = [&](QLatin1StringView name) -> QQuickItem* {
             QList<QQuickItem*> items{window->contentItem()};
             while (!items.isEmpty()) {
                 QQuickItem* i = items.takeFirst();
-                if (i->objectName() == "dismissJob"_L1 && i->isVisible() && i->width() > 0) {
+                if (i->objectName() == name && i->isVisible() && i->width() > 0) {
                     return i;
                 }
                 items += i->childItems();
             }
             return nullptr;
+        };
+        // Whether the button puts ink on the window: pixels inside it that
+        // stand out from its own middle-left edge. A shot is kept if asked.
+        const auto drawn = [&](QLatin1StringView name, const char* shot = nullptr) {
+            const QImage image = window->grabWindow();
+            const QString dir = qEnvironmentVariable("SEXTON_FILES_SHOTS");
+            if (shot && !dir.isEmpty()) {
+                QDir().mkpath(dir);
+                image.save(QStringLiteral("%1/%2.png").arg(dir, QString::fromLatin1(shot)));
+            }
+            const QQuickItem* item = button(name);
+            if (!item || image.isNull()) {
+                return false;
+            }
+            const qreal ratio = qreal(image.width()) / window->width();
+            const QPointF at = item->mapToScene(QPointF(0, 0)) * ratio;
+            // Inset past the border and the rounded corners.
+            const QRect box = QRectF(at, item->size() * ratio).toRect().adjusted(5, 5, -5, -5) & image.rect();
+            if (box.isEmpty()) {
+                return false;
+            }
+            const int ground = qGray(image.pixel(box.left(), box.center().y()));
+            int ink = 0;
+            for (int y = box.top(); y <= box.bottom(); ++y) {
+                for (int x = box.left(); x <= box.right(); ++x) {
+                    ink += qAbs(qGray(image.pixel(x, y)) - ground) > 50;
+                }
+            }
+            return ink >= 8;
+        };
+        const auto click = [&](QLatin1StringView name) {
+            QQuickItem* item = button(name);
+            QVERIFY2(item, name.data());
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                              item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
         };
 
         enqueueCopy(true);
@@ -823,12 +859,11 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(win->property("message").toString(), u"copied 0 items, 1 failed"_s, 10000);
         QCOMPARE(queue->rowCount(), 1);
         QCOMPARE(state(0), u"failed"_s);
-        QTRY_VERIFY_WITH_TIMEOUT(button(), 2000);
-        QQuickItem* close = button();
         // Well inside the 2.5 s the sweep waits, so the click is what removes it.
-        QTest::qWait(100);
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
-                          close->mapToScene(QPointF(close->width() / 2, close->height() / 2)).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(drawn("dismissJob"_L1), 1500);
+        QVERIFY(!button("pauseJob"_L1));
+        QVERIFY(!button("cancelJob"_L1));
+        click("dismissJob"_L1);
         QCOMPARE(queue->rowCount(), 0);
         // Closing the row leaves the message.
         QCOMPARE(win->property("message").toString(), u"copied 0 items, 1 failed"_s);
@@ -842,12 +877,38 @@ private Q_SLOTS:
         queue->setPaused(true);
         enqueueCopy(false);
         QCOMPARE(state(0), u"queued"_s);
-        QVERIFY(!button());
-        shoot(win.get(), "queue-queued");
-        queue->cancel(0);
+        QTRY_VERIFY_WITH_TIMEOUT(drawn("cancelJob"_L1, "queue-queued"), 2000);
+        QVERIFY(drawn("pauseAll"_L1));  // "resume all"
+        QVERIFY(!button("pauseJob"_L1));
+        QVERIFY(!button("dismissJob"_L1));
+        click("cancelJob"_L1);
         QCOMPARE(state(0), u"cancelled"_s);
         QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 0, 10000);
         queue->setPaused(false);
+
+        // A copy long enough to be paused, resumed and cancelled on its way.
+        const QString big = scratch.filePath(u"big.bin"_s);
+        {
+            QFile f(big);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QVERIFY(f.resize(qint64(512) << 20));
+        }
+        queue->enqueue(buildPlan(OpKind::Copy, {big}, scratch.path() + u"/to"_s));
+        queue->pause(0);
+        QTRY_COMPARE_WITH_TIMEOUT(state(0), u"paused"_s, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(drawn("pauseJob"_L1, "queue-paused"), 2000);
+        QVERIFY(drawn("cancelJob"_L1));
+        click("pauseJob"_L1);
+        QCOMPARE(state(0), u"running"_s);
+        QVERIFY(drawn("pauseJob"_L1, "queue-running"));
+        QVERIFY(drawn("cancelJob"_L1));
+        QVERIFY(drawn("pauseAll"_L1));
+        click("pauseJob"_L1);
+        QCOMPARE(state(0), u"paused"_s);
+        click("cancelJob"_L1);
+        QTRY_COMPARE_WITH_TIMEOUT(state(0), u"cancelled"_s, 10000);
+        QVERIFY(!QFileInfo::exists(scratch.filePath(u"to/big.bin"_s)));
+        QTRY_COMPARE_WITH_TIMEOUT(queue->rowCount(), 0, 10000);
 
         // A window closed before its sweep: the next one clears the row.
         enqueueCopy(true);

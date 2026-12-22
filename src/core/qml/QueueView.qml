@@ -32,6 +32,7 @@ Rectangle {
             Layout.bottomMargin: 8
             Label { Layout.fillWidth: true; dim: true; text: qsTr("working") }
             Button {
+                objectName: "pauseAll"
                 text: root.queue && root.queue.paused ? qsTr("resume all") : qsTr("pause all")
                 onClicked: root.queue.paused = !root.queue.paused
             }
@@ -70,14 +71,18 @@ Rectangle {
                             color: job.stuck ? Theme.crimsonText : Theme.dim
                         }
                         ToolButton {
+                            objectName: "pauseJob"
                             visible: job.jobState === "running" || job.jobState === "paused"
-                            text: job.jobState === "paused" ? qsTr("resume") : qsTr("pause")
+                            glyph: job.jobState === "paused" ? Metrics.glyph.play : Metrics.glyph.pause
+                            tip: job.jobState === "paused" ? qsTr("resume") : qsTr("pause")
                             onClicked: job.jobState === "paused" ? root.queue.resume(job.index) : root.queue.pause(job.index)
                         }
                         ToolButton {
+                            objectName: "cancelJob"
                             visible: job.jobState === "running" || job.jobState === "paused" || job.jobState === "queued"
                                      || job.jobState === "waiting"
-                            text: qsTr("cancel")
+                            glyph: Metrics.glyph.close
+                            tip: qsTr("cancel")
                             onClicked: root.queue.cancel(job.index)
                         }
                         ToolButton {
